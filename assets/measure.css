@@ -58,3 +58,14 @@
 /* ---- v5: Data order di modal hasil + tombol Reset/Lihat ---- */
 .mo-order{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))!important}
 .mo-hist-view{white-space:nowrap}
+
+/* ---- v6: form satu baris (layar lebar), tombol Reset merah ---- */
+.mo-btns .mg-btn{white-space:nowrap}
+.mg-btn.mo-reset{background:#d92d20;border-color:#d92d20;color:#fff}
+.mg-btn.mo-reset:hover:not(:disabled){background:#b42318;border-color:#b42318;color:#fff}
+.mg-btn.mo-reset:focus-visible{outline:2px solid #fda29b;outline-offset:2px}
+@media (min-width:1440px){
+  .mo-form{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.5fr) repeat(4,minmax(0,1fr)) auto;gap:10px}
+  .mo-btns{flex-wrap:nowrap}
+  .mo-btns .mg-btn{width:auto;padding-left:20px;padding-right:20px}
+}

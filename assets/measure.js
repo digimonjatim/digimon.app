@@ -77,8 +77,8 @@
             '<div class="mo-f"><label for="moLon">Longitude ' + REQ + '</label><input class="mg-input" id="moLon" placeholder="112.7482" inputmode="decimal" autocomplete="off"></div>' +
             '<div class="mo-f"><label for="moBw">Bandwidth ' + REQ + '</label><div class="mo-bw"><input class="mg-input" id="moBw" type="number" min="0" step="any" placeholder="Wajib diisi" inputmode="decimal"><select class="mg-select" id="moUnit"><option>Mbps</option><option>Gbps</option></select></div></div>' +
             OPT_FIELDS.map(optFieldHtml).join('') +
-            '<div class="mo-f mo-btns"><button class="mg-btn pri" id="moCheck" type="button">Check Feasibility (<span id="moRad">150</span> m)</button>' +
-            '<button class="mg-btn" id="moReset" type="button" title="Kosongkan semua isian, pin, dan hasil di peta">Reset</button></div>' +
+            '<div class="mo-f mo-btns"><button class="mg-btn pri" id="moCheck" type="button" title="Check Feasibility (radius 150 m)">Check</button>' +
+            '<button class="mg-btn mo-reset" id="moReset" type="button" title="Kosongkan semua isian, pin, dan hasil di peta">Reset</button></div>' +
           '</div>' +
           '<p class="mg-note">Klik peta atau geser pin untuk menentukan titik order. Koordinat dari Google Maps (mis. <b>-7.2756, 112.7482</b>) bisa ditempel ke kolom Latitude.</p>' +
           '<div id="moMap" class="mo-map"><div class="mo-empty-map">Memuat peta…</div></div>' +
@@ -156,7 +156,7 @@
     S.busy = false; btn.disabled = false;
     if (!r.success) { $('moSummary').textContent = ''; return notify('error', r.message || 'Check Feasibility gagal.', 'Measure OLO'); }
 
-    S.checked = { lat: lat, lon: lon }; S.radius = r.radius_m; $('moRad').textContent = r.radius_m;
+    S.checked = { lat: lat, lon: lon }; S.radius = r.radius_m; setRadiusHint(r.radius_m);
     S.odps = {}; r.odps.forEach(function (o) { S.odps[o.id] = o; });
     S.sel = null; S.routeLayer.clearLayers(); S.map.closePopup();
     var total = r.odps.length;
@@ -330,6 +330,9 @@
     return { order: order, lat: lat, lon: lon, bw: bw, extra: extra };
   }
 
+  // Radius tidak lagi tampil di label tombol; cukup di tooltip tombol Check.
+  function setRadiusHint(m) { var b = $('moCheck'); if (b) b.title = 'Check Feasibility (radius ' + m + ' m)'; }
+
   // ---------- Reset ----------
   function resetForm() {
     if (S.busy) return notify('info', 'Tunggu proses yang sedang berjalan selesai, lalu coba Reset lagi.', 'Measure OLO');
@@ -337,7 +340,7 @@
       var el = $(id); if (el) { el.value = ''; el.classList.remove('mo-invalid'); }
     });
     $('moUnit').selectedIndex = 0; $('moFull').checked = false;
-    $('moRad').textContent = '150'; $('moSummary').innerHTML = '';
+    setRadiusHint(150); $('moSummary').innerHTML = '';
     S.checked = null; S.odps = {}; S.markers = {}; S.sel = null; S.radius = 150;
     if (S.map) {
       S.map.closePopup();

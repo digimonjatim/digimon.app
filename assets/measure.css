@@ -54,3 +54,7 @@
 .mo-hbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px}
 .mo-hbar label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mg-mut)}
 .mo-hbar .mg-input{max-width:320px}
+
+/* ---- v5: Data order di modal hasil + tombol Reset/Lihat ---- */
+.mo-order{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))!important}
+.mo-hist-view{white-space:nowrap}

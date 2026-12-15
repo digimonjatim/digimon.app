@@ -274,7 +274,7 @@
     h += '<div class="mg-grid2"><div class="mg-card"><h3>Jejak keputusan</h3><ol class="mo-steps">' +
       r.path.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>' +
       '<p class="mg-note">ODP: <b>' + esc(p.nama_alpro) + '</b> (available ' + fmtN(p.available) + ' dari capacity ' + fmtN(p.capacity) + '). Jarak tepat 8 km masih dihitung ONT.</p></div>' +
-      '<div class="mg-card"><h3>OLT</h3><div class="mg-info" style="grid-template-columns:1fr 1fr">' +
+      '<div class="mg-card"><h3>OLT</h3><div class="mg-info mo-olt-info">' +
       '<div><span>Hostname</span>' + esc(o.hostname_olt) + '</div><div><span>IP OLT</span>' + esc(o.ip_olt || '-') + '</div>' +
       '<div><span>Merk / Tipe</span>' + esc((o.merk || '-') + ' / ' + (o.tipe || '-')) + '</div><div><span>XGSPON</span>' + (o.is_xgspon ? 'Ya' : 'Tidak') + ' (flag: ' + esc(o.flag_xgspon || '-') + ')</div>' +
       '<div><span>District / Sub District</span>' + esc((o.district || '-') + ' / ' + (o.sub_district || '-')) + '</div><div><span>STO</span>' + esc(o.sto || '-') + '</div>' +

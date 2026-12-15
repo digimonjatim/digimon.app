@@ -18,6 +18,30 @@
   function isAvail(o) { return Number(o.available) > 0; }
   function km(m) { return fmtN(m / 1000, 2) + ' km'; }
 
+  // ---------- Definisi field form ----------
+  // Order Number, Latitude, Longitude, Bandwidth = WAJIB. Empat field di bawah = OPSIONAL.
+  // key = nama field yang dikirim ke server (camelCase), col = nama kolom di riwayat (snake_case).
+  // Mau ubah label / tipe isian? Cukup ubah di sini: form, validasi, payload, reset, dan tampilan hasil ikut.
+  var REQ = '<span class="mo-req" title="Wajib diisi">*</span>';
+  var ORDER_F = { id: 'moOrder', key: 'orderNo', col: 'order_no', label: 'Order Number' };
+  var OPT_FIELDS = [
+    { id: 'moPort',  key: 'port',           col: 'port',            label: 'Port',              type: 'text',   max: 60 },
+    { id: 'moOsp',   key: 'konfigurasiOsp', col: 'konfigurasi_osp', label: 'Konfigurasi OSP',   type: 'text',   max: 120 },
+    { id: 'moCore',  key: 'kebutuhanCore',  col: 'kebutuhan_core',  label: 'Kebutuhan Core',    type: 'number' },
+    { id: 'moNte',   key: 'kebutuhanNte',   col: 'kebutuhan_nte',   label: 'Kebutuhan NTE',     type: 'text',   max: 60 }
+  ];
+  var ALL_F = [ORDER_F].concat(OPT_FIELDS);
+  function pickVal(src, f) {
+    if (!src) return null;
+    var v = src[f.key] != null ? src[f.key] : src[f.col];
+    return (v == null || String(v).trim() === '') ? null : v;
+  }
+  function optFieldHtml(f) {
+    return '<div class="mo-f"><label for="' + f.id + '">' + f.label + '</label><input class="mg-input" id="' + f.id + '"' +
+      (f.type === 'number' ? ' type="number" min="1" step="1" inputmode="numeric"' : ' maxlength="' + f.max + '"') +
+      ' placeholder="Opsional" autocomplete="off"></div>';
+  }
+
   async function call(action, body) {
     async function post() {
       var ctrl = new AbortController(), t = setTimeout(function () { ctrl.abort(); }, 45000);   // rute bisa beberapa detik
@@ -40,7 +64,7 @@
   // S.checked = titik order saat Check Feasibility (Measure selalu memakai titik ini)
   var S = { built: false, map: null, pin: null, odpLayer: null, routeLayer: null, circle: null,
             odps: {}, markers: {}, sel: null, checked: null, radius: 150, busy: false };
-  var H = { page: 1, size: 10, search: '', timer: null };
+  var H = { page: 1, size: 10, search: '', timer: null, rows: {}, seq: 0 };
 
   function build() {
     if (S.built) return; S.built = true;
@@ -48,11 +72,13 @@
       '<div class="mg-root mo-root">' +
         '<div class="mg-card">' +
           '<div class="mo-form">' +
-            '<div class="mo-f"><label for="moOrder">Order Number</label><input class="mg-input" id="moOrder" maxlength="120" placeholder="Opsional" autocomplete="off"></div>' +
-            '<div class="mo-f"><label for="moLat">Latitude</label><input class="mg-input" id="moLat" placeholder="-7.2756" inputmode="decimal" autocomplete="off"></div>' +
-            '<div class="mo-f"><label for="moLon">Longitude</label><input class="mg-input" id="moLon" placeholder="112.7482" inputmode="decimal" autocomplete="off"></div>' +
-            '<div class="mo-f"><label for="moBw">Bandwidth <span class="mo-req" title="Wajib diisi">*</span></label><div class="mo-bw"><input class="mg-input" id="moBw" type="number" min="0" step="any" placeholder="Wajib diisi" inputmode="decimal"><select class="mg-select" id="moUnit"><option>Mbps</option><option>Gbps</option></select></div></div>' +
-            '<div class="mo-f mo-btns"><button class="mg-btn pri" id="moCheck" type="button">Check Feasibility (<span id="moRad">150</span> m)</button></div>' +
+            '<div class="mo-f"><label for="moOrder">Order Number ' + REQ + '</label><input class="mg-input" id="moOrder" maxlength="120" placeholder="Wajib diisi" autocomplete="off"></div>' +
+            '<div class="mo-f"><label for="moLat">Latitude ' + REQ + '</label><input class="mg-input" id="moLat" placeholder="-7.2756" inputmode="decimal" autocomplete="off"></div>' +
+            '<div class="mo-f"><label for="moLon">Longitude ' + REQ + '</label><input class="mg-input" id="moLon" placeholder="112.7482" inputmode="decimal" autocomplete="off"></div>' +
+            '<div class="mo-f"><label for="moBw">Bandwidth ' + REQ + '</label><div class="mo-bw"><input class="mg-input" id="moBw" type="number" min="0" step="any" placeholder="Wajib diisi" inputmode="decimal"><select class="mg-select" id="moUnit"><option>Mbps</option><option>Gbps</option></select></div></div>' +
+            OPT_FIELDS.map(optFieldHtml).join('') +
+            '<div class="mo-f mo-btns"><button class="mg-btn pri" id="moCheck" type="button">Check Feasibility (<span id="moRad">150</span> m)</button>' +
+            '<button class="mg-btn" id="moReset" type="button" title="Kosongkan semua isian, pin, dan hasil di peta">Reset</button></div>' +
           '</div>' +
           '<p class="mg-note">Klik peta atau geser pin untuk menentukan titik order. Koordinat dari Google Maps (mis. <b>-7.2756, 112.7482</b>) bisa ditempel ke kolom Latitude.</p>' +
           '<div id="moMap" class="mo-map"><div class="mo-empty-map">Memuat peta…</div></div>' +
@@ -74,13 +100,15 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('moModal').hidden) closeModal(); });
 
     $('moCheck').onclick = checkFeasibility;
+    $('moReset').onclick = resetForm;
+    $('moHist').onclick = function (e) { var b = e.target.closest('button[data-view]'); if (b && !b.disabled) viewHistory(b.dataset.view, b); };
     $('moFull').onchange = function () { drawOdps(false); };
     $('moLat').addEventListener('input', function () {      // tempel "lat, lon" sekaligus
       var m = this.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/);
       if (m) { this.value = m[1]; $('moLon').value = m[2]; syncPinFromInputs(true); }
     });
     ['moLat', 'moLon'].forEach(function (id) { $(id).addEventListener('change', function () { syncPinFromInputs(true); }); });
-    ['moLat', 'moLon', 'moBw'].forEach(function (id) { $(id).addEventListener('input', function () { $(id).classList.remove('mo-invalid'); }); });
+    ALL_F.map(function (f) { return f.id; }).concat(['moLat', 'moLon', 'moBw']).forEach(function (id) { $(id).addEventListener('input', function () { $(id).classList.remove('mo-invalid'); }); });
     $('moHSize').onchange = function () { H.size = Number(this.value); H.page = 1; loadHistory(); };
     $('moHSearch').oninput = function () { var v = this.value.trim(); clearTimeout(H.timer); H.timer = setTimeout(function () { H.search = v; H.page = 1; loadHistory(); }, 350); };
   }
@@ -119,11 +147,8 @@
   // ---------- Check Feasibility ----------
   async function checkFeasibility() {
     if (S.busy) return;
-    var lat = parseFloat($('moLat').value), lon = parseFloat($('moLon').value), bw = parseFloat($('moBw').value);
-    if (!isFinite(lat)) { bad('moLat'); return notify('warning', 'Isi Latitude order, atau pilih titik di peta.', 'Measure OLO'); }
-    if (!isFinite(lon)) { bad('moLon'); return notify('warning', 'Isi Longitude order, atau pilih titik di peta.', 'Measure OLO'); }
-    if (!validPoint(lat, lon)) { bad('moLat'); return notify('warning', 'Koordinat tidak valid.', 'Measure OLO'); }
-    if (!(bw > 0)) { bad('moBw'); return notify('warning', 'Bandwidth wajib diisi (angka lebih dari 0).', 'Measure OLO'); }
+    var f = readForm(); if (!f) return;
+    var lat = f.lat, lon = f.lon;
 
     S.busy = true; var btn = $('moCheck'); btn.disabled = true;
     $('moSummary').textContent = 'Mencari ODP di sekitar titik order…';
@@ -197,28 +222,29 @@
   }
 
   // ---------- Modal hasil ----------
-  function openModal(html) { $('moDlg').innerHTML = html; $('moModal').hidden = false; var c = $('moClose'); if (c) c.onclick = closeModal; var c2 = $('moClose2'); if (c2) c2.onclick = closeModal; }
+  function openModal(html) { $('moDlg').innerHTML = html; $('moModal').hidden = false; var c = $('moClose'); if (c) c.onclick = closeModal; var c2 = $('moClose2'); if (c2) c2.onclick = function () { closeModal(); focusMap(); }; }
   function closeModal() { $('moModal').hidden = true; }
 
   async function doMeasure(id, btn) {
     if (S.busy || !S.checked) return;
-    var lat = parseFloat($('moLat').value), lon = parseFloat($('moLon').value), bw = parseFloat($('moBw').value);
-    if (Math.abs(lat - S.checked.lat) > 1e-6 || Math.abs(lon - S.checked.lon) > 1e-6)
+    var f = readForm(); if (!f) return;
+    if (Math.abs(f.lat - S.checked.lat) > 1e-6 || Math.abs(f.lon - S.checked.lon) > 1e-6)
       return notify('warning', 'Titik order sudah berubah sejak Check Feasibility. Klik Check Feasibility lagi.', 'Measure OLO');
-    if (!(bw > 0)) { bad('moBw'); return notify('warning', 'Bandwidth wajib diisi (angka lebih dari 0).', 'Measure OLO'); }
     S.busy = true; if (btn) { btn.disabled = true; btn.textContent = 'Mengukur…'; }
     S.map.closePopup();
     openModal('<div class="head"><div><h2>Hasil Measure</h2></div><button class="mg-btn sm" id="moClose" type="button">Tutup</button></div><div class="mg-empty">Menghitung jarak jalan ke OLT…</div>');
-    var r = await call('measure', { lat: S.checked.lat, lon: S.checked.lon, alproId: id, bandwidth: bw, unit: $('moUnit').value, orderNo: $('moOrder').value.trim() });
+    var r = await call('measure', Object.assign({ lat: S.checked.lat, lon: S.checked.lon, alproId: id, bandwidth: f.bw, unit: $('moUnit').value, orderNo: f.order }, f.extra));
     S.busy = false;
     if (!r.success) {
       openModal('<div class="head"><div><h2>Hasil Measure</h2></div><button class="mg-btn sm" id="moClose" type="button">Tutup</button></div><div class="mg-empty">' + esc(r.message || 'Pengukuran gagal.') + '</div>');
       return notify('error', r.message || 'Pengukuran gagal.', 'Measure OLO');
     }
+    r.input = r.input || {}; mergeInput(r.input, { orderNo: f.order, port: f.extra.port, konfigurasiOsp: f.extra.konfigurasiOsp, kebutuhanCore: f.extra.kebutuhanCore, kebutuhanNte: f.extra.kebutuhanNte });
     openModal(resultHtml(r)); drawRoute(r); H.page = 1; loadHistory();
   }
 
   function drawRoute(d) {
+    if (!S.map || !S.routeLayer) return;
     S.routeLayer.clearLayers();
     var pts = [[d.input.lat, d.input.lon]];
     if (d.geometry && d.geometry.length) {
@@ -244,6 +270,7 @@
       '<div class="mo-tile ' + cls(r.assessment) + '"><span>Type Design</span><b>' + esc(r.design) + '</b></div>' +
       '<div class="mg-kpi"><span>Jarak jalan ke OLT</span><b>' + km(ds.total_m) + '</b><span>' + esc(sub) + '</span></div>' +
       '<div class="mg-kpi"><span>Bandwidth</span><b>' + esc(fmtBw(d.input.bandwidthMbps)) + '</b><span>&nbsp;</span></div></div>';
+    h += orderInfoHtml(d.input);
     h += '<div class="mg-grid2"><div class="mg-card"><h3>Jejak keputusan</h3><ol class="mo-steps">' +
       r.path.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>' +
       '<p class="mg-note">ODP: <b>' + esc(p.nama_alpro) + '</b> (available ' + fmtN(p.available) + ' dari capacity ' + fmtN(p.capacity) + '). Jarak tepat 8 km masih dihitung ONT.</p></div>' +
@@ -269,13 +296,115 @@
     var box = $('moHist'); if (!box) return;
     var r = await call('history', { page: H.page, pageSize: H.size, search: H.search });
     if (!r.success) { box.innerHTML = '<div class="mg-empty">' + esc(r.message || 'Gagal memuat.') + '</div>'; $('moHPager').innerHTML = ''; return; }
-    box.innerHTML = r.rows.length ? '<div class="mg-wrap"><table class="mg-table"><thead><tr><th>Waktu</th><th>Order No</th><th>Koordinat order</th><th>Bandwidth</th><th>Hasil</th><th>Design</th><th class="num">Jarak</th><th>ODP</th><th>OLT</th></tr></thead><tbody>' +
+    H.rows = {};
+    r.rows.forEach(function (x, i) { x.__k = x.id != null ? String(x.id) : 'i' + i; H.rows[x.__k] = x; });
+    box.innerHTML = r.rows.length ? '<div class="mg-wrap"><table class="mg-table"><thead><tr><th>Waktu</th><th>Order No</th><th>Koordinat order</th><th>Bandwidth</th><th>Hasil</th><th>Design</th><th class="num">Jarak</th><th>ODP</th><th>OLT</th><th>Aksi</th></tr></thead><tbody>' +
       r.rows.map(function (x) {
         return '<tr><td>' + fmtDT(x.created_at) + '</td><td>' + esc(x.order_no || '-') + '</td><td class="mono">' + Number(x.lat).toFixed(5) + ', ' + Number(x.lon).toFixed(5) + '</td><td>' + esc(fmtBw(Number(x.bandwidth_mbps))) + '</td>' +
           '<td><span class="mg-badge ' + (x.assessment === 'TANPA JT' ? 'ok' : x.assessment === 'NEED JT (ODP)' ? 'Pending' : 'err') + '">' + esc(x.assessment) + '</span>' + (x.estimated ? ' <span class="mg-badge Pending">perkiraan</span>' : '') + '</td>' +
-          '<td>' + esc(x.design) + '</td><td class="num">' + km(x.distance_m || 0) + '</td><td>' + esc(x.odp || '-') + '</td><td>' + esc(x.olt || '-') + '</td></tr>'; }).join('') + '</tbody></table></div>'
+          '<td>' + esc(x.design) + '</td><td class="num">' + km(x.distance_m || 0) + '</td><td>' + esc(x.odp || '-') + '</td><td>' + esc(x.olt || '-') + '</td><td><button class="mg-btn sm" type="button" data-view="' + esc(x.__k) + '">Lihat</button></td></tr>'; }).join('') + '</tbody></table></div>'
       : '<div class="mg-empty">' + (H.search ? 'Tidak ada data yang cocok dengan pencarian.' : 'Belum ada pengukuran.') + '</div>';
     pager($('moHPager'), r.page, r.pageSize, r.total, function (p) { H.page = p; loadHistory(); });
+  }
+
+  // ---------- Baca & validasi form ----------
+  // Return { order, lat, lon, bw, extra } atau null (field bermasalah sudah ditandai + notifikasi tampil)
+  function readForm() {
+    var order = $('moOrder').value.trim();
+    var lat = parseFloat($('moLat').value), lon = parseFloat($('moLon').value), bw = parseFloat($('moBw').value);
+    if (!order) { bad('moOrder'); notify('warning', 'Order Number wajib diisi.', 'Measure OLO'); return null; }
+    if (!isFinite(lat)) { bad('moLat'); notify('warning', 'Isi Latitude order, atau pilih titik di peta.', 'Measure OLO'); return null; }
+    if (!isFinite(lon)) { bad('moLon'); notify('warning', 'Isi Longitude order, atau pilih titik di peta.', 'Measure OLO'); return null; }
+    if (!validPoint(lat, lon)) { bad('moLat'); notify('warning', 'Koordinat tidak valid.', 'Measure OLO'); return null; }
+    if (!(bw > 0)) { bad('moBw'); notify('warning', 'Bandwidth wajib diisi (angka lebih dari 0).', 'Measure OLO'); return null; }
+    var extra = {};
+    for (var i = 0; i < OPT_FIELDS.length; i++) {
+      var f = OPT_FIELDS[i], v = $(f.id).value.trim();
+      if (v === '') { extra[f.key] = null; continue; }
+      if (f.type === 'number') {
+        var n = Number(v);
+        if (!Number.isInteger(n) || n < 1 || n > 9999) { bad(f.id); notify('warning', f.label + ' harus berupa bilangan bulat 1–9999 (atau kosongkan).', 'Measure OLO'); return null; }
+        extra[f.key] = n;
+      } else extra[f.key] = v;
+    }
+    return { order: order, lat: lat, lon: lon, bw: bw, extra: extra };
+  }
+
+  // ---------- Reset ----------
+  function resetForm() {
+    if (S.busy) return notify('info', 'Tunggu proses yang sedang berjalan selesai, lalu coba Reset lagi.', 'Measure OLO');
+    ALL_F.map(function (f) { return f.id; }).concat(['moLat', 'moLon', 'moBw']).forEach(function (id) {
+      var el = $(id); if (el) { el.value = ''; el.classList.remove('mo-invalid'); }
+    });
+    $('moUnit').selectedIndex = 0; $('moFull').checked = false;
+    $('moRad').textContent = '150'; $('moSummary').innerHTML = '';
+    S.checked = null; S.odps = {}; S.markers = {}; S.sel = null; S.radius = 150;
+    if (S.map) {
+      S.map.closePopup();
+      if (S.odpLayer) S.odpLayer.clearLayers();
+      if (S.routeLayer) S.routeLayer.clearLayers();
+      if (S.circle) { S.map.removeLayer(S.circle); S.circle = null; }
+      if (S.pin) { S.map.removeLayer(S.pin); S.pin = null; }
+      S.map.setView(DEFAULT_CENTER, DEFAULT_ZOOM);
+    }
+    $('moOrder').focus();
+  }
+
+  // ---------- Data order di modal hasil ----------
+  function mergeInput(inp, src) {
+    ALL_F.forEach(function (f) { if (inp[f.key] == null) { var v = pickVal(src, f); if (v != null) inp[f.key] = v; } });
+    return inp;
+  }
+  function orderInfoHtml(inp) {
+    inp = inp || {};
+    function cell(k, v) { return '<div><span>' + k + '</span>' + (v == null ? '-' : esc(v)) + '</div>'; }
+    var h = cell('Order Number', pickVal(inp, ORDER_F));
+    if (isFinite(Number(inp.lat)) && isFinite(Number(inp.lon)) && inp.lat != null) h += cell('Koordinat order', Number(inp.lat).toFixed(6) + ', ' + Number(inp.lon).toFixed(6));
+    OPT_FIELDS.forEach(function (f) { h += cell(f.label, pickVal(inp, f)); });
+    return '<div class="mg-card"><h3>Data order</h3><div class="mg-info mo-order">' + h + '</div></div>';
+  }
+  function focusMap() { var m = $('moMap'); if (m && m.scrollIntoView) m.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+
+  // ---------- Riwayat: tombol Lihat ----------
+  function modalHead(sub) {
+    return '<div class="head"><div><h2>Hasil Measure</h2>' + (sub ? '<span style="color:var(--mg-mut);font-size:13px">' + sub + '</span>' : '') + '</div><button class="mg-btn sm" id="moClose" type="button">Tutup</button></div>';
+  }
+  function isFullResult(r) { return !!(r && r.input && r.odp && r.olt && r.distance && r.result && Array.isArray(r.result.path)); }
+
+  // Cadangan bila server belum menyimpan hasil lengkap: tampilkan ringkasan dari baris riwayat.
+  function summaryHtml(x, note) {
+    var inp = { orderNo: x.order_no, lat: x.lat, lon: x.lon };
+    mergeInput(inp, x);
+    var a = x.assessment || '-';
+    return modalHead('Order ' + esc(x.order_no || '-') + ' · ' + esc(fmtDT(x.created_at))) +
+      '<div class="mo-warn">Detail lengkap (jejak keputusan dan rute) tidak tersedia untuk pengukuran ini' + (note ? ' — ' + esc(note) : '') + '. Yang tampil di bawah adalah ringkasan dari riwayat.</div>' +
+      '<div class="mo-tiles">' +
+        '<div class="mo-tile ' + cls(a) + '"><span>Result Assessment</span><b>' + esc(a) + '</b>' + (x.estimated ? '<small>jarak perkiraan</small>' : '') + '</div>' +
+        '<div class="mo-tile ' + cls(a) + '"><span>Type Design</span><b>' + esc(x.design || '-') + '</b></div>' +
+        '<div class="mg-kpi"><span>Jarak jalan ke OLT</span><b>' + km(x.distance_m || 0) + '</b><span>&nbsp;</span></div>' +
+        '<div class="mg-kpi"><span>Bandwidth</span><b>' + esc(fmtBw(Number(x.bandwidth_mbps))) + '</b><span>&nbsp;</span></div></div>' +
+      orderInfoHtml(inp) +
+      '<div class="mg-card"><div class="mg-info mo-order"><div><span>ODP</span>' + esc(x.odp || '-') + '</div><div><span>OLT</span>' + esc(x.olt || '-') + '</div></div></div>' +
+      '<div style="text-align:right;margin-top:14px"><button class="mg-btn pri" id="moClose2" type="button">Tutup</button></div>';
+  }
+
+  async function viewHistory(key, btn) {
+    var x = H.rows[key]; if (!x) return;
+    var seq = ++H.seq;
+    openModal(modalHead('') + '<div class="mg-empty">Memuat hasil…</div>');
+    var r = null;
+    if (x.id != null) {
+      if (btn) btn.disabled = true;
+      r = await call('history_get', { id: x.id });
+      if (btn) btn.disabled = false;
+    }
+    if (seq !== H.seq || $('moModal').hidden) return;      // modal ditutup / baris lain diklik saat menunggu
+    if (r && r.success && isFullResult(r)) {
+      mergeInput(r.input, x);
+      openModal(resultHtml(r)); drawRoute(r);
+      return;
+    }
+    openModal(summaryHtml(x, r && !r.success ? r.message : ''));
   }
 
   window.MO = { enter: function () { build(); initMap(); loadHistory(); } };

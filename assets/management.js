@@ -306,7 +306,7 @@
     { key: 'OLO',    sheet: 'IMPORT | OLO',    label: 'OLO' }
   ];
   var D = { built: false, busy: false, files: {} };      // files[key] = { name, matrix, rows, cols }
-  var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 40000;
+  var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
   var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
   var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
   var xlsxPromise = null;
@@ -363,7 +363,41 @@
     return { matrix: m, rows: m.length, cols: cols, sheetName: wb.SheetNames[0], sheetCount: wb.SheetNames.length };
   }
 
-  function gas(fn, args) { return callGAS(fn, [SESSION_TOKEN].concat(args || []), { rawArgs: true }); }
+  // Import data berjalan lewat Edge Function "data-import" (Supabase -> Google Sheets API), BUKAN GAS.
+  var DATA_URL = 'https://lhnwbupbqnewhlzdobcr.supabase.co/functions/v1/data-import';
+
+  async function callData(action, body) {
+    async function post() {
+      var ctrl = new AbortController(), t = setTimeout(function () { ctrl.abort(); }, 90000);
+      try {
+        var r = await fetch(DATA_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({ action: action, accessToken: SESSION_TOKEN }, body || {})), signal: ctrl.signal });
+        return (await r.json().catch(function () { return null; })) || { success: false, message: 'Respons server tidak valid.' };
+      } catch (e) { return { success: false, network: true, message: 'Tidak bisa terhubung ke server.' }; }
+      finally { clearTimeout(t); }
+    }
+    if (jwtExpMs_(SESSION_TOKEN) - Date.now() < 60000) await refreshAccess_();
+    var r = await post();
+    if (r && r.code === 'UNAUTHORIZED') {
+      var ok = await refreshAccess_();
+      if (ok) r = await post(); else if (ok === false) { clearAuth_(); location.replace('login.html'); }
+    }
+    return r;
+  }
+
+  // Pemetaan nama aksi lama -> action Edge Function. Gagal => throw (supaya withRetry bekerja).
+  async function gas(fn, a) {
+    a = a || [];
+    var r;
+    if (fn === 'getDataImportStatus')   r = await callData('status', {});
+    else if (fn === 'dataImportBegin')  r = await callData('begin',  { key: a[0], rows: a[1], cols: a[2] });
+    else if (fn === 'dataImportChunk')  r = await callData('chunk',  { key: a[0], importId: a[1], startRow: a[2], rows: a[3] });
+    else if (fn === 'dataImportFinish') r = await callData('finish', { key: a[0], importId: a[1], fileName: a[2], rows: a[3], cols: a[4] });
+    else if (fn === 'dataImportAbort')  r = await callData('abort',  { key: a[0], importId: a[1] });
+    else throw new Error('Aksi tidak dikenal: ' + fn);
+    if (!r || r.success === false) throw new Error((r && r.message) || 'Permintaan gagal.');
+    return r;
+  }
 
   function buildData() {
     if (D.built) return; D.built = true;
@@ -458,7 +492,7 @@
       }
 
       setBar(key, 94, 'Mengganti isi sheet…');
-      var fin = await gas('dataImportFinish', [key, id, f.name]);
+      var fin = await gas('dataImportFinish', [key, id, f.name, f.rows, f.cols]);
       if (!fin || !fin.success) throw new Error((fin && fin.message) || 'Gagal menyelesaikan import.');
       setBar(key, 100, '✓ ' + (fin.message || 'Import selesai.'));
       return fin;

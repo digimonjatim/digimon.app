@@ -303,15 +303,21 @@
      ===================================================================== */
   var D_YEARS = ['2023', '2024', '2025', '2026', '2027'];   // sheet tahun untuk UNTSEL
   var D_SOURCES = [
-    { key: 'RETAIL',  sheet: 'IMPORT | RETAIL', label: 'EBIS Retail' },
-    { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin' },
-    { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO' },
+    { key: 'RETAIL',  sheet: 'IMPORT | RETAIL', label: 'EBIS Retail', group: 'EBIS' },
+    { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin', group: 'EBIS' },
+    { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO', group: 'EBIS' },
     // UNTSEL: spreadsheet yang sama, sheet 2023..2027 (tahun dipilih di kartu; kunci server = UNTSEL_<tahun>)
-    { key: 'UNTSEL',  sheet: 'Sheet tahun',     label: 'UNTSEL', years: true },
+    { key: 'UNTSEL',  sheet: 'Sheet tahun',     label: 'UNTSEL', group: 'UNTSEL', years: true },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
-    { key: 'LOPIHLD', sheet: 'LOP IHLD',        label: 'LOP IHLD', lop: true, maxCells: 4500000 }
+    { key: 'LOPIHLD', sheet: 'LOP IHLD',        label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
   ];
-  var D = { built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
+  // Tiga fitur import terpisah, masing-masing satu tab dengan area & tombolnya sendiri.
+  var D_GROUPS = [
+    { id: 'EBIS',   label: 'Import EBIS',     desc: 'Retail, Datin, dan OLO — tiap sumber punya file & sheet sendiri.' },
+    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Pilih tahun tujuan (2023–2027).' },
+    { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
+  ];
+  var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
   var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
   var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
   var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
@@ -575,36 +581,57 @@
     return '';
   }
 
+  function dtCard(s, defY) {
+    var yearSel = s.years
+      ? '<div class="mg-toolbar" style="margin:0"><label class="mg-note" for="dtYear_' + s.key + '" style="margin:0">Tahun tujuan</label><select class="mg-select" id="dtYear_' + s.key + '">' + opts(D_YEARS, defY) + '</select></div>'
+      : '';
+    return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge" id="dtSheet_' + s.key + '">' + esc(s.sheet) + '</span></h3>' +
+      srcNote(s) + yearSel +
+      '<p class="mg-note" id="dtLast_' + s.key + '">Memuat status…</p>' +
+      '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept="' + (s.lop ? '.xlsx,.xls,.csv,text/csv' : '.csv,.xlsx,.xls,text/csv') + '"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
+      '<div id="dtPrev_' + s.key + '"></div>' +
+      '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
+      '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
+      '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
+  }
+
+  function dtShowTab(id) {
+    D.tab = id;
+    D_GROUPS.forEach(function (g) {
+      $('dtPanel_' + g.id).hidden = g.id !== id;
+      $('dtTab_' + g.id).classList.toggle('on', g.id === id);
+    });
+  }
+
   function buildData() {
     if (D.built) return; D.built = true;
     var curY = String(new Date().getFullYear()), defY = D_YEARS.indexOf(curY) >= 0 ? curY : D_YEARS[D_YEARS.length - 1];
     $('page-mg-data').innerHTML =
       '<div class="mg-root">' +
         '<div class="mg-card"><h3>Import Data</h3>' +
-          '<p class="mg-note" style="margin:0 0 12px">Pilih file CSV / Excel untuk tiap sumber (baris 1 = header). Saat import, <b>seluruh isi</b> sheet tujuan di Google Sheet <b>dihapus dan diganti</b> dengan data file. Sheet lama baru diganti setelah semua data baru selesai diterima, jadi kalau koneksi putus di tengah jalan data lama tetap aman (kecuali LOP IHLD, yang ditulis langsung karena ukurannya besar).</p>' +
-          '<div class="mg-toolbar"><button class="mg-btn pri" id="dtAll" disabled>Import semua yang sudah dipilih</button>' +
-          '<button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
-        '<div class="dt-grid">' + D_SOURCES.map(function (s) {
-          var yearSel = s.years
-            ? '<div class="mg-toolbar" style="margin:0"><label class="mg-note" for="dtYear_' + s.key + '" style="margin:0">Tahun tujuan</label><select class="mg-select" id="dtYear_' + s.key + '">' + opts(D_YEARS, defY) + '</select></div>'
-            : '';
-          return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge" id="dtSheet_' + s.key + '">' + esc(s.sheet) + '</span></h3>' +
-            srcNote(s) + yearSel +
-            '<p class="mg-note" id="dtLast_' + s.key + '">Memuat status…</p>' +
-            '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept="' + (s.lop ? '.xlsx,.xls,.csv,text/csv' : '.csv,.xlsx,.xls,text/csv') + '"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
-            '<div id="dtPrev_' + s.key + '"></div>' +
-            '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
-            '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
-            '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
-        }).join('') + '</div></div>';
+          '<p class="mg-note" style="margin:0 0 12px">Tiap fitur import berdiri sendiri: pilih tab, pilih file (baris 1 = header), lalu import. Saat import, <b>seluruh isi</b> sheet tujuan di Google Sheet <b>dihapus dan diganti</b> dengan data file. Sheet lama baru diganti setelah semua data baru selesai diterima, jadi kalau koneksi putus di tengah jalan data lama tetap aman (kecuali LOP IHLD, yang ditulis langsung karena ukurannya besar).</p>' +
+          '<div class="mg-tabs" id="dtTabs" style="margin-bottom:12px">' + D_GROUPS.map(function (g) {
+            return '<button type="button" data-g="' + g.id + '" id="dtTab_' + g.id + '"' + (g.id === D.tab ? ' class="on"' : '') + '>' + esc(g.label) + '</button>';
+          }).join('') + '</div>' +
+          '<div class="mg-toolbar"><button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
+        D_GROUPS.map(function (g) {
+          var list = D_SOURCES.filter(function (s) { return s.group === g.id; });
+          return '<section id="dtPanel_' + g.id + '"' + (g.id === D.tab ? '' : ' hidden') + '>' +
+            '<p class="mg-note" style="margin:0 0 12px">' + esc(g.desc) + '</p>' +
+            (list.length > 1 ? '<div class="mg-toolbar"><button class="mg-btn pri" id="dtAll_' + g.id + '" disabled>Import semua ' + esc(g.label.replace('Import ', '')) + ' yang sudah dipilih</button></div>' : '') +
+            '<div class="dt-grid">' + list.map(function (s) { return dtCard(s, defY); }).join('') + '</div></section>';
+        }).join('') + '</div>';
 
+    $('dtTabs').onclick = function (e) {
+      var b = e.target.closest && e.target.closest('button[data-g]'); if (b) dtShowTab(b.dataset.g);
+    };
     D_SOURCES.forEach(function (s) {
       $('dtFile_' + s.key).onchange = function () { pickFile(s, this); };
       $('dtGo_' + s.key).onclick = function () { runSingle(s); };
       if (s.years) $('dtYear_' + s.key).onchange = function () { updateLabels(s); renderStatus(s); };
       updateLabels(s);
     });
-    $('dtAll').onclick = runAll;
+    D_GROUPS.forEach(function (g) { var b = $('dtAll_' + g.id); if (b) b.onclick = function () { runAll(g.id); }; });
     $('dtReload').onclick = loadDataStatus;
   }
 
@@ -640,14 +667,15 @@
   }
 
   function refreshButtons() {
-    var any = false, lock = D.busy || D.parsing;
+    var anyBy = {}, lock = D.busy || D.parsing;
     D_SOURCES.forEach(function (s) {
-      var has = !!D.files[s.key]; any = any || has;
+      var has = !!D.files[s.key]; if (has) anyBy[s.group] = true;
       $('dtGo_' + s.key).disabled = lock || !has;
       $('dtFile_' + s.key).disabled = lock;
       if (s.years) $('dtYear_' + s.key).disabled = D.busy;
     });
-    $('dtAll').disabled = lock || !any; $('dtReload').disabled = lock;
+    D_GROUPS.forEach(function (g) { var b = $('dtAll_' + g.id); if (b) b.disabled = lock || !anyBy[g.id]; });
+    $('dtReload').disabled = lock;
   }
 
   function setBar(key, pct, text) {
@@ -722,7 +750,7 @@
     loadDataStatus();
   }
   function runSingle(s) { if (D.files[s.key]) runList([s]); }
-  function runAll() { runList(D_SOURCES.filter(function (s) { return D.files[s.key]; })); }
+  function runAll(group) { runList(D_SOURCES.filter(function (s) { return s.group === group && D.files[s.key]; })); }
 
   function renderStatus(s) {
     var el = $('dtLast_' + s.key); if (!el || !D.status) return;

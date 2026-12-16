@@ -1060,6 +1060,7 @@
         <div class="submenu-list">
           <a class="sub-nav-item" id="nav-mg-user" onclick="switchPage('mg-user')"><span class="nav-icon-bullet"></span> User</a>
           <a class="sub-nav-item" id="nav-mg-traffic" onclick="switchPage('mg-traffic')"><span class="nav-icon-bullet"></span> Traffic</a>
+          <a class="sub-nav-item" id="nav-mg-data" onclick="switchPage('mg-data')"><span class="nav-icon-bullet"></span> Data</a>
         </div>
       </div>
     </nav>
@@ -1764,6 +1765,7 @@
     <div class="page-section" id="page-measure-olo"></div>
     <div class="page-section" id="page-mg-user"></div>
     <div class="page-section" id="page-mg-traffic"></div>
+    <div class="page-section" id="page-mg-data"></div>
 
     <div class="page-section" id="page-coming-soon">
       <div class="coming-soon-wrap">
@@ -4126,6 +4128,11 @@
         navId: 'nav-mg-user', customPage: 'page-mg-user',
         title: 'Management — User', subtitle: 'Kelola akun, status, role, dan akses pengguna',
         onEnter: function () { if (window.MG) MG.enterUser(); }
+      },
+      'mg-data': {
+        navId: 'nav-mg-data', customPage: 'page-mg-data',
+        title: 'Management — Data', subtitle: 'Import data Retail, Datin, dan OLO ke Google Sheet',
+        onEnter: function () { if (window.MG) MG.enterData(); }
       },
       'mg-traffic': {
         navId: 'nav-mg-traffic', customPage: 'page-mg-traffic',

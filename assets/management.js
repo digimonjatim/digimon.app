@@ -293,6 +293,225 @@
     };
   }
 
+
+  /* =====================================================================
+     DATA — import 3 sumber (Retail, Datin, OLO) ke satu Google Sheet.
+     File dibaca di browser, dikirim bertahap ke GAS (dataImport*), dan
+     isi sheet tujuan DIGANTI total (dihapus lalu diisi data baru).
+     Backend: code.gs -> blok "MANAGEMENT > DATA" (hanya administrator).
+     ===================================================================== */
+  var D_SOURCES = [
+    { key: 'RETAIL', sheet: 'IMPORT | RETAIL', label: 'Retail' },
+    { key: 'DATIN',  sheet: 'IMPORT | DATIN',  label: 'Datin' },
+    { key: 'OLO',    sheet: 'IMPORT | OLO',    label: 'OLO' }
+  ];
+  var D = { built: false, busy: false, files: {} };      // files[key] = { name, matrix, rows, cols }
+  var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 40000;
+  var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+  var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
+  var xlsxPromise = null;
+
+  function loadXlsx() {
+    if (window.XLSX) return Promise.resolve();
+    if (xlsxPromise) return xlsxPromise;
+    xlsxPromise = new Promise(function (ok, fail) {
+      var s = document.createElement('script');
+      s.src = XLSX_SRC; s.integrity = XLSX_SRI; s.crossOrigin = 'anonymous';
+      s.onload = function () { ok(); };
+      s.onerror = function () { xlsxPromise = null; fail(new Error('Gagal memuat pustaka pembaca Excel/CSV (periksa koneksi internet).')); };
+      document.head.appendChild(s);
+    });
+    return xlsxPromise;
+  }
+
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function dtCell(v) {
+    if (v == null) return '';
+    if (v instanceof Date) {
+      if (isNaN(v.getTime())) return '';
+      var d = new Date(Math.round(v.getTime() / 1000) * 1000);
+      var ymd = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+      return (d.getHours() || d.getMinutes() || d.getSeconds()) ? ymd + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()) : ymd;
+    }
+    if (typeof v === 'number') return isFinite(v) ? v : '';
+    if (typeof v === 'boolean') return v;
+    return String(v);
+  }
+
+  // File (.csv / .xlsx / .xls) -> { matrix, rows, cols }. Sheet pertama dipakai; baris 1 = header.
+  async function parseDataFile(file) {
+    await loadXlsx();
+    var wb;
+    if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
+      wb = XLSX.read(await file.text(), { type: 'string', raw: true });          // raw: teks apa adanya, tidak ditebak
+    } else {
+      wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    }
+    var ws = wb.Sheets[wb.SheetNames[0]];
+    if (!ws) throw new Error('File tidak berisi sheet.');
+    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+    var m = aoa.map(function (r) { return r.map(dtCell); });
+    // buang baris kosong di ujung & kolom kosong di ujung
+    function empty(v) { return v === '' || v == null; }
+    while (m.length && m[m.length - 1].every(empty)) m.pop();
+    var cols = 0;
+    m.forEach(function (r) { for (var c = r.length - 1; c >= 0; c--) { if (!empty(r[c])) { if (c + 1 > cols) cols = c + 1; break; } } });
+    if (m.length < 2 || cols < 1) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
+    if (cols > D_MAX_COLS) throw new Error('Jumlah kolom (' + cols + ') melebihi batas ' + D_MAX_COLS + '.');
+    if (m.length * cols > D_MAX_CELLS) throw new Error('File terlalu besar (' + fmtN(m.length * cols) + ' sel; batas ' + fmtN(D_MAX_CELLS) + ').');
+    m = m.map(function (r) { var o = r.slice(0, cols); while (o.length < cols) o.push(''); return o; });
+    return { matrix: m, rows: m.length, cols: cols, sheetName: wb.SheetNames[0], sheetCount: wb.SheetNames.length };
+  }
+
+  function gas(fn, args) { return callGAS(fn, [SESSION_TOKEN].concat(args || []), { rawArgs: true }); }
+
+  function buildData() {
+    if (D.built) return; D.built = true;
+    $('page-mg-data').innerHTML =
+      '<div class="mg-root">' +
+        '<div class="mg-card"><h3>Import Data</h3>' +
+          '<p class="mg-note" style="margin:0 0 12px">Pilih file CSV / Excel untuk tiap sumber (baris 1 = header). Saat import, <b>seluruh isi</b> sheet tujuan di Google Sheet <b>dihapus dan diganti</b> dengan data file. Sheet lama baru diganti setelah semua data baru selesai diterima, jadi kalau koneksi putus di tengah jalan data lama tetap aman.</p>' +
+          '<div class="mg-toolbar"><button class="mg-btn pri" id="dtAll" disabled>Import semua yang sudah dipilih</button>' +
+          '<button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
+        '<div class="dt-grid">' + D_SOURCES.map(function (s) {
+          return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge">' + esc(s.sheet) + '</span></h3>' +
+            '<p class="mg-note" id="dtLast_' + s.key + '">Memuat status…</p>' +
+            '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept=".csv,.xlsx,.xls,text/csv"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
+            '<div id="dtPrev_' + s.key + '"></div>' +
+            '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
+            '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
+            '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
+        }).join('') + '</div></div>';
+
+    D_SOURCES.forEach(function (s) {
+      $('dtFile_' + s.key).onchange = function () { pickFile(s, this); };
+      $('dtGo_' + s.key).onclick = function () { runSingle(s); };
+    });
+    $('dtAll').onclick = runAll;
+    $('dtReload').onclick = loadDataStatus;
+  }
+
+  async function pickFile(s, input) {
+    var f = input.files && input.files[0];
+    D.files[s.key] = null; $('dtPrev_' + s.key).innerHTML = ''; $('dtMsg_' + s.key).textContent = '';
+    if (!f) { $('dtName_' + s.key).textContent = 'Pilih file CSV / Excel'; refreshButtons(); return; }
+    $('dtName_' + s.key).textContent = f.name;
+    $('dtMsg_' + s.key).textContent = 'Membaca file…';
+    try {
+      var r = await parseDataFile(f);
+      r.name = f.name; D.files[s.key] = r;
+      var head = r.matrix[0], body = r.matrix.slice(1, 6), showCols = Math.min(r.cols, 8);
+      $('dtPrev_' + s.key).innerHTML =
+        '<div class="mg-wrap dt-prev"><table class="mg-table"><thead><tr>' +
+          head.slice(0, showCols).map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+          body.map(function (row) { return '<tr>' + row.slice(0, showCols).map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+        '</tbody></table></div>';
+      $('dtMsg_' + s.key).innerHTML = '<b>' + fmtN(r.rows - 1) + '</b> baris data · <b>' + fmtN(r.cols) + '</b> kolom' +
+        (r.cols > showCols ? ' (pratinjau ' + showCols + ' kolom pertama)' : '') +
+        (r.sheetCount > 1 ? ' · hanya sheet pertama “' + esc(r.sheetName) + '” yang dibaca' : '');
+    } catch (e) {
+      input.value = ''; $('dtName_' + s.key).textContent = 'Pilih file CSV / Excel';
+      $('dtMsg_' + s.key).textContent = '';
+      notify('error', e.message || 'Gagal membaca file.', 'Management Data');
+    }
+    refreshButtons();
+  }
+
+  function refreshButtons() {
+    var any = false;
+    D_SOURCES.forEach(function (s) {
+      var has = !!D.files[s.key]; any = any || has;
+      $('dtGo_' + s.key).disabled = D.busy || !has;
+      $('dtFile_' + s.key).disabled = D.busy;
+    });
+    $('dtAll').disabled = D.busy || !any; $('dtReload').disabled = D.busy;
+  }
+
+  function setBar(key, pct, text) {
+    $('dtBarWrap_' + key).hidden = false; $('dtBar_' + key).style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (text != null) $('dtMsg_' + key).textContent = text;
+  }
+
+  async function withRetry(fn, tries) {
+    for (var i = 0; ; i++) {
+      try { return await fn(); }
+      catch (e) { if (i >= tries) throw e; await new Promise(function (r) { setTimeout(r, 1500 * (i + 1)); }); }
+    }
+  }
+
+  // Satu sumber: begin -> chunk... -> finish. Lempar Error bila gagal.
+  async function importOne(s) {
+    var f = D.files[s.key], id = null, key = s.key;
+    try {
+      setBar(key, 2, 'Menyiapkan sheet staging…');
+      var b = await withRetry(function () { return gas('dataImportBegin', [key, f.rows, f.cols]); }, 1);
+      if (!b || !b.success) throw new Error((b && b.message) || 'Gagal memulai import.');
+      id = b.importId;
+
+      var per = Math.max(100, Math.floor(D_CHUNK_CELLS / f.cols)), sent = 0;
+      for (var start = 0; start < f.rows; start += per) {
+        var part = f.matrix.slice(start, start + per);
+        var r = await withRetry(function () { return gas('dataImportChunk', [key, id, start + 1, part]); }, 2);
+        if (!r || !r.success) throw new Error((r && r.message) || 'Gagal mengirim data.');
+        sent += part.length;
+        setBar(key, 5 + 85 * sent / f.rows, 'Mengirim ' + fmtN(sent) + ' / ' + fmtN(f.rows) + ' baris…');
+      }
+
+      setBar(key, 94, 'Mengganti isi sheet…');
+      var fin = await gas('dataImportFinish', [key, id, f.name]);
+      if (!fin || !fin.success) throw new Error((fin && fin.message) || 'Gagal menyelesaikan import.');
+      setBar(key, 100, '✓ ' + (fin.message || 'Import selesai.'));
+      return fin;
+    } catch (e) {
+      if (id) { try { await gas('dataImportAbort', [key, id]); } catch (x) {} }
+      setBar(key, 0, '✗ ' + (e.message || 'Import gagal.'));
+      $('dtBarWrap_' + key).hidden = true;
+      throw e;
+    }
+  }
+
+  function confirmText(list) {
+    return 'Seluruh isi sheet berikut akan DIHAPUS dan diganti data baru:\n\n' + list.map(function (s) {
+      var f = D.files[s.key]; return '• ' + s.sheet + '  ←  ' + f.name + ' (' + fmtN(f.rows - 1) + ' baris)';
+    }).join('\n') + '\n\nLanjutkan?';
+  }
+
+  async function runList(list) {
+    if (D.busy || !list.length) return;
+    if (!window.confirm(confirmText(list))) return;
+    D.busy = true; refreshButtons();
+    var ok = 0, failed = [];
+    for (var i = 0; i < list.length; i++) {
+      try {
+        await importOne(list[i]); ok++;
+        D.files[list[i].key] = null; $('dtFile_' + list[i].key).value = '';
+        $('dtName_' + list[i].key).textContent = 'Pilih file CSV / Excel'; $('dtPrev_' + list[i].key).innerHTML = '';
+      } catch (e) { failed.push(list[i].label + ': ' + (e.message || 'gagal')); }
+    }
+    D.busy = false; refreshButtons();
+    if (failed.length) notify('error', (ok ? ok + ' sumber berhasil. ' : '') + 'Gagal:\n' + failed.join('\n') + '\n\nSheet yang gagal tidak diubah.', 'Management Data');
+    else notify('success', ok + ' sumber berhasil diimpor.', 'Management Data');
+    loadDataStatus();
+  }
+  function runSingle(s) { if (D.files[s.key]) runList([s]); }
+  function runAll() { runList(D_SOURCES.filter(function (s) { return D.files[s.key]; })); }
+
+  async function loadDataStatus() {
+    D_SOURCES.forEach(function (s) { var el = $('dtLast_' + s.key); if (el && !D.busy) el.textContent = 'Memuat status…'; });
+    try {
+      var r = await gas('getDataImportStatus', []);
+      if (!r || !r.success) throw new Error((r && r.message) || 'Gagal memuat status.');
+      D_SOURCES.forEach(function (s) {
+        var x = r.sources[s.key], el = $('dtLast_' + s.key); if (!el) return;
+        if (!x.exists) { el.innerHTML = '<span class="mg-badge err">Sheet tidak ditemukan</span>'; return; }
+        el.innerHTML = 'Sheet saat ini: <b>' + fmtN(x.rowsNow) + '</b> baris data · ' + fmtN(x.colsNow) + ' kolom<br>' +
+          (x.last ? 'Import terakhir: ' + fmtDT(x.last.at) + ' oleh ' + esc(x.last.by) + ' · ' + esc(x.last.file || '-') + ' (' + fmtN(x.last.rows) + ' baris)' : 'Belum pernah diimpor lewat DIGIMON.');
+      });
+    } catch (e) {
+      D_SOURCES.forEach(function (s) { var el = $('dtLast_' + s.key); if (el) el.textContent = e.message || 'Gagal memuat status.'; });
+    }
+  }
+
   /* =====================================================================
      TELEMETRI: latensi & error panggilan GAS (semua pengguna), dikirim berkala ke fungsi "auth"
      ===================================================================== */
@@ -317,7 +536,8 @@
   window.MG = {
     syncMenu: syncMenu,
     enterUser: function () { buildUser(); loadUsers(); },
-    enterTraffic: function () { buildTraffic(); loadSummary(); }
+    enterTraffic: function () { buildTraffic(); loadSummary(); },
+    enterData: function () { buildData(); loadDataStatus(); }
   };
   syncMenu();
 })();

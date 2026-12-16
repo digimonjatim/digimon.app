@@ -295,17 +295,23 @@
 
 
   /* =====================================================================
-     DATA — import 3 sumber (Retail, Datin, OLO) ke satu Google Sheet.
-     File dibaca di browser, dikirim bertahap ke GAS (dataImport*), dan
-     isi sheet tujuan DIGANTI total (dihapus lalu diisi data baru).
-     Backend: code.gs -> blok "MANAGEMENT > DATA" (hanya administrator).
+     DATA — import EBIS (Retail, Datin, OLO), UNTSEL (sheet per tahun) dan LOP IHLD ke Google Sheet.
+     File dibaca di browser, dikirim bertahap ke Edge Function "data-import" (Supabase),
+     dan isi sheet tujuan DIGANTI total (dihapus lalu diisi data baru).
+     LOP IHLD: 23 kolom dipilih di browser (District/Sub District dari sheet MAPPING).
+     Backend: supabase/functions/data-import (hanya administrator).
      ===================================================================== */
+  var D_YEARS = ['2023', '2024', '2025', '2026', '2027'];   // sheet tahun untuk UNTSEL
   var D_SOURCES = [
-    { key: 'RETAIL', sheet: 'IMPORT | RETAIL', label: 'Retail' },
-    { key: 'DATIN',  sheet: 'IMPORT | DATIN',  label: 'Datin' },
-    { key: 'OLO',    sheet: 'IMPORT | OLO',    label: 'OLO' }
+    { key: 'RETAIL',  sheet: 'IMPORT | RETAIL', label: 'EBIS Retail' },
+    { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin' },
+    { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO' },
+    // UNTSEL: spreadsheet yang sama, sheet 2023..2027 (tahun dipilih di kartu; kunci server = UNTSEL_<tahun>)
+    { key: 'UNTSEL',  sheet: 'Sheet tahun',     label: 'UNTSEL', years: true },
+    // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
+    { key: 'LOPIHLD', sheet: 'LOP IHLD',        label: 'LOP IHLD', lop: true, maxCells: 4500000 }
   ];
-  var D = { built: false, busy: false, files: {} };      // files[key] = { name, matrix, rows, cols }
+  var D = { built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
   var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
   var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
   var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
@@ -339,7 +345,7 @@
   }
 
   // File (.csv / .xlsx / .xls) -> { matrix, rows, cols }. Sheet pertama dipakai; baris 1 = header.
-  async function parseDataFile(file) {
+  async function parseDataFile(file, s) {
     await loadXlsx();
     var wb;
     if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
@@ -358,7 +364,8 @@
     m.forEach(function (r) { for (var c = r.length - 1; c >= 0; c--) { if (!empty(r[c])) { if (c + 1 > cols) cols = c + 1; break; } } });
     if (m.length < 2 || cols < 1) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
     if (cols > D_MAX_COLS) throw new Error('Jumlah kolom (' + cols + ') melebihi batas ' + D_MAX_COLS + '.');
-    if (m.length * cols > D_MAX_CELLS) throw new Error('File terlalu besar (' + fmtN(m.length * cols) + ' sel; batas ' + fmtN(D_MAX_CELLS) + ').');
+    var maxC = (s && s.maxCells) || D_MAX_CELLS;
+    if (m.length * cols > maxC) throw new Error('File terlalu besar (' + fmtN(m.length * cols) + ' sel; batas ' + fmtN(maxC) + ').');
     m = m.map(function (r) { var o = r.slice(0, cols); while (o.length < cols) o.push(''); return o; });
     return { matrix: m, rows: m.length, cols: cols, sheetName: wb.SheetNames[0], sheetCount: wb.SheetNames.length };
   }
@@ -399,18 +406,192 @@
     return r;
   }
 
+  // <LOP-START>
+  /* ---------------------------------------------------------------------
+     LOP IHLD — dari file Excel/CSV asli (±58 kolom) diambil 23 kolom saja.
+     Urutan kolom hasil = urutan di bawah. Nama kolom di file dicocokkan tanpa
+     peduli huruf besar/kecil, spasi ganda, spasi di awal/akhir, dan "_".
+       src   = nama kolom di file (alias dipisah koma; yang pertama ketemu dipakai)
+       kind  = 'district' / 'sub' -> dari sheet MAPPING berdasarkan STO
+               'odp'              -> ODP Real; bila "-" (atau kosong) pakai ODP Plan
+     --------------------------------------------------------------------- */
+  var LOP_OUT = [
+    { out: 'Dibuat',            src: ['DIBUAT'] },
+    { out: 'District',          kind: 'district' },
+    { out: 'Sub District',      kind: 'sub' },
+    { out: 'Telkomsel Branch',  src: ['TELKOMSEL BRANCH'] },
+    { out: 'Telkomsel Cluster', src: ['TELKOMSEL CLUSTER'] },
+    { out: 'WOK',               src: ['WOK'] },
+    { out: 'STO',               src: ['STO'], isSto: true },
+    { out: 'Status Order',      src: ['STATUS ORDER'] },
+    { out: 'iHLD LoP ID',       src: ['IHLD LOP ID'] },
+    { out: 'Nama Proyek',       src: ['NAMA PROYEK'] },
+    { out: 'Tipe Desain',       src: ['TIPE DESAIN', 'TIPE DESIGN'] },
+    { out: 'Total ODP',         kind: 'odp' },
+    { out: 'Total Port',        src: ['TOTAL PORT'] },
+    { out: 'Total BOQ',         src: ['TOTAL BOQ'] },
+    { out: 'Capex per Port',    src: ['CAPEX PER PORT'] },
+    { out: 'Nama CFU',          src: ['NAMA CFU'] },
+    { out: 'Kategori',          src: ['KATEGORI'] },
+    { out: 'Jenis Program',     src: ['JENIS PROGRAM'] },
+    { out: 'Batch Program',     src: ['BATCH PROGRAM'] },
+    { out: 'ODP Go Live',       src: ['ODP GO LIVE'] },
+    { out: 'Status Proyek',     src: ['STATUS PROYEK'] },
+    { out: 'Diperbarui Pada',   src: ['DIPERBARUI PADA'] },
+    { out: 'Export Pada',       src: ['EXPORT PADA'] }
+  ];
+  var LOP_ODP_REAL = ['ODP REAL'], LOP_ODP_PLAN = ['ODP PLAN'];
+  var LOP_CHUNK_ROWS = 5000;
+
+  function lopNorm(h) { return String(h == null ? '' : h).replace(/[\u00a0\u200b]/g, ' ').replace(/[_\s]+/g, ' ').trim().toUpperCase(); }
+  function stoKey(v) { return String(v == null ? '' : v).replace(/[\u00a0\u200b]/g, ' ').trim().toUpperCase().replace(/\s+/g, ' '); }
+  function lopNum(v) {
+    if (typeof v === 'number') return v;
+    var s = String(v == null ? '' : v).replace(/\s/g, '');
+    return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : v;
+  }
+
+  // Cocokkan header file dengan kolom yang dibutuhkan. Mengembalikan { idx, missing }.
+  function lopResolve(headRow) {
+    var pos = {};
+    headRow.forEach(function (h, i) { var k = lopNorm(h); if (k && !Object.prototype.hasOwnProperty.call(pos, k)) pos[k] = i; });
+    function find(names) { for (var i = 0; i < names.length; i++) if (Object.prototype.hasOwnProperty.call(pos, names[i])) return pos[names[i]]; return -1; }
+    var missing = [], idx = [], real = find(LOP_ODP_REAL), plan = find(LOP_ODP_PLAN), sto = -1;
+    LOP_OUT.forEach(function (c) {
+      if (c.kind === 'district' || c.kind === 'sub') { idx.push(-2); return; }
+      if (c.kind === 'odp') {
+        if (real < 0) missing.push('ODP Real');
+        if (plan < 0) missing.push('ODP Plan');
+        idx.push(-3); return;
+      }
+      var i = find(c.src);
+      if (i < 0) missing.push(c.out);
+      if (c.isSto) sto = i;
+      idx.push(i);
+    });
+    return { idx: idx, missing: missing, real: real, plan: plan, sto: sto };
+  }
+
+  // Satu baris sumber -> satu baris hasil (23 kolom). map = { STO: [district, subDistrict] }.
+  function lopRow(row, res, map, stat) {
+    var out = new Array(LOP_OUT.length), nonEmpty = false, sto = stoKey(row[res.sto]);
+    for (var c = 0; c < LOP_OUT.length; c++) {
+      var k = res.idx[c], v;
+      if (k === -2) {
+        var m = sto ? map[sto] : null;
+        v = m ? m[LOP_OUT[c].kind === 'district' ? 0 : 1] : '';
+        out[c] = v; continue;
+      }
+      if (k === -3) {
+        var r = row[res.real], rs = (r == null ? '' : String(r)).trim();
+        var pick = (rs === '' || rs === '-') ? row[res.plan] : r;
+        v = lopNum(dtCell(pick));
+        if (typeof v === 'string' && v.trim() === '-') v = '';
+        out[c] = v; if (v !== '') nonEmpty = true; continue;
+      }
+      v = dtCell(row[k]);
+      out[c] = v; if (v !== '') nonEmpty = true;
+    }
+    if (!nonEmpty) return null;                       // baris kosong
+    if (!sto) stat.noSto++;
+    else if (!map[sto]) { stat.miss++; if (stat.sample.length < 5 && stat.sample.indexOf(sto) < 0) stat.sample.push(sto); }
+    return out;
+  }
+
+  async function parseLopFile(file, onProgress) {
+    await loadXlsx();
+    var tick = function () { return new Promise(function (r) { setTimeout(r, 0); }); };
+
+    if (onProgress) onProgress('Mengambil tabel MAPPING…');
+    var mr = await callData('mapping', {});
+    if (!mr || mr.success === false) throw new Error((mr && mr.message) || 'Gagal mengambil sheet MAPPING.');
+    var map = {};
+    (mr.map || []).forEach(function (x) { map[stoKey(x[0])] = [x[1] || '', x[2] || '']; });
+
+    if (onProgress) onProgress('Membaca file… file besar bisa memakan beberapa puluh detik, jangan tutup halaman ini.');
+    await tick();
+    var wb;
+    if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
+      wb = XLSX.read(await file.text(), { type: 'string', raw: true, dense: true });
+    } else {
+      wb = XLSX.read(await file.arrayBuffer(), {
+        type: 'array', dense: true, cellDates: true,
+        cellText: false, cellHTML: false, cellFormula: false, cellStyles: false, cellNF: false, sheetStubs: false
+      });
+    }
+    var sheetName = wb.SheetNames[0], sheetCount = wb.SheetNames.length;
+    var ws = wb.Sheets[sheetName];
+    if (!ws || !ws['!ref']) throw new Error('File tidak berisi data.');
+    var rng = XLSX.utils.decode_range(ws['!ref']);
+    var lastC = rng.e.c;
+
+    function slice(r0, r1) {
+      return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false, range: { s: { r: r0, c: 0 }, e: { r: r1, c: lastC } } });
+    }
+    var head = slice(rng.s.r, rng.s.r)[0] || [];
+    var res = lopResolve(head);
+    if (res.missing.length) {
+      throw new Error('Kolom berikut tidak ditemukan di file: ' + res.missing.join(', ') + '. Periksa nama kolom di baris pertama file.');
+    }
+
+    var total = rng.e.r - rng.s.r, stat = { miss: 0, noSto: 0, sample: [] };
+    var matrix = [LOP_OUT.map(function (c) { return c.out; })];
+    for (var r0 = rng.s.r + 1; r0 <= rng.e.r; r0 += LOP_CHUNK_ROWS) {
+      var part = slice(r0, Math.min(rng.e.r, r0 + LOP_CHUNK_ROWS - 1));
+      for (var i = 0; i < part.length; i++) { var o = lopRow(part[i], res, map, stat); if (o) matrix.push(o); }
+      if (onProgress) onProgress('Memproses baris ' + fmtN(Math.min(r0 - rng.s.r + LOP_CHUNK_ROWS - 1, total)) + ' / ' + fmtN(total) + '…');
+      await tick();
+    }
+    wb = null; ws = null;                              // lepaskan memori file asli
+
+    if (matrix.length < 2) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
+    var maxC = 4500000;
+    if (matrix.length * LOP_OUT.length > maxC) throw new Error('File terlalu besar (' + fmtN(matrix.length * LOP_OUT.length) + ' sel; batas ' + fmtN(maxC) + ').');
+
+    var note = '';
+    if (stat.miss) note += '<br>⚠ <b>' + fmtN(stat.miss) + '</b> baris memiliki STO yang tidak ada di sheet MAPPING (District & Sub District dikosongkan), mis. ' + esc(stat.sample.join(', ')) + '.';
+    if (stat.noSto) note += '<br>⚠ <b>' + fmtN(stat.noSto) + '</b> baris tanpa STO (District & Sub District dikosongkan).';
+    return { matrix: matrix, rows: matrix.length, cols: LOP_OUT.length, sheetName: sheetName, sheetCount: sheetCount, noteHtml: note };
+  }
+  // <LOP-END>
+
+  // Nama target & kunci di server untuk sebuah sumber (UNTSEL ikut tahun yang dipilih).
+  function srvKey(s) {
+    if (s.years) { var y = $('dtYear_' + s.key); return 'UNTSEL_' + (y ? y.value : D_YEARS[D_YEARS.length - 1]); }
+    return s.key;
+  }
+  function targetName(s) {
+    if (s.years) { var y = $('dtYear_' + s.key); return 'sheet ' + (y ? y.value : ''); }
+    return s.sheet;
+  }
+  function updateLabels(s) {
+    var badge = $('dtSheet_' + s.key), go = $('dtGo_' + s.key);
+    if (badge) badge.textContent = s.years ? ($('dtYear_' + s.key) ? $('dtYear_' + s.key).value : '') : s.sheet;
+    if (go) go.textContent = 'Import ke ' + targetName(s);
+  }
+  function srcNote(s) {
+    if (s.lop) return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet LOP IHLD) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan). Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
+    if (s.years) return '<p class="mg-note">Satu file berisi satu tahun. Pilih tahun tujuan, lalu isi sheet tahun tersebut diganti seluruhnya.</p>';
+    return '';
+  }
+
   function buildData() {
     if (D.built) return; D.built = true;
+    var curY = String(new Date().getFullYear()), defY = D_YEARS.indexOf(curY) >= 0 ? curY : D_YEARS[D_YEARS.length - 1];
     $('page-mg-data').innerHTML =
       '<div class="mg-root">' +
         '<div class="mg-card"><h3>Import Data</h3>' +
-          '<p class="mg-note" style="margin:0 0 12px">Pilih file CSV / Excel untuk tiap sumber (baris 1 = header). Saat import, <b>seluruh isi</b> sheet tujuan di Google Sheet <b>dihapus dan diganti</b> dengan data file. Sheet lama baru diganti setelah semua data baru selesai diterima, jadi kalau koneksi putus di tengah jalan data lama tetap aman.</p>' +
+          '<p class="mg-note" style="margin:0 0 12px">Pilih file CSV / Excel untuk tiap sumber (baris 1 = header). Saat import, <b>seluruh isi</b> sheet tujuan di Google Sheet <b>dihapus dan diganti</b> dengan data file. Sheet lama baru diganti setelah semua data baru selesai diterima, jadi kalau koneksi putus di tengah jalan data lama tetap aman (kecuali LOP IHLD, yang ditulis langsung karena ukurannya besar).</p>' +
           '<div class="mg-toolbar"><button class="mg-btn pri" id="dtAll" disabled>Import semua yang sudah dipilih</button>' +
           '<button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
         '<div class="dt-grid">' + D_SOURCES.map(function (s) {
-          return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge">' + esc(s.sheet) + '</span></h3>' +
+          var yearSel = s.years
+            ? '<div class="mg-toolbar" style="margin:0"><label class="mg-note" for="dtYear_' + s.key + '" style="margin:0">Tahun tujuan</label><select class="mg-select" id="dtYear_' + s.key + '">' + opts(D_YEARS, defY) + '</select></div>'
+            : '';
+          return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge" id="dtSheet_' + s.key + '">' + esc(s.sheet) + '</span></h3>' +
+            srcNote(s) + yearSel +
             '<p class="mg-note" id="dtLast_' + s.key + '">Memuat status…</p>' +
-            '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept=".csv,.xlsx,.xls,text/csv"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
+            '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept="' + (s.lop ? '.xlsx,.xls,.csv,text/csv' : '.csv,.xlsx,.xls,text/csv') + '"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
             '<div id="dtPrev_' + s.key + '"></div>' +
             '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
             '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
@@ -420,6 +601,8 @@
     D_SOURCES.forEach(function (s) {
       $('dtFile_' + s.key).onchange = function () { pickFile(s, this); };
       $('dtGo_' + s.key).onclick = function () { runSingle(s); };
+      if (s.years) $('dtYear_' + s.key).onchange = function () { updateLabels(s); renderStatus(s); };
+      updateLabels(s);
     });
     $('dtAll').onclick = runAll;
     $('dtReload').onclick = loadDataStatus;
@@ -431,8 +614,11 @@
     if (!f) { $('dtName_' + s.key).textContent = 'Pilih file CSV / Excel'; refreshButtons(); return; }
     $('dtName_' + s.key).textContent = f.name;
     $('dtMsg_' + s.key).textContent = 'Membaca file…';
+    D.parsing = true; refreshButtons();
     try {
-      var r = await parseDataFile(f);
+      var r;
+      if (s.lop) r = await parseLopFile(f, function (t) { $('dtMsg_' + s.key).textContent = t; });
+      else r = await parseDataFile(f, s);
       r.name = f.name; D.files[s.key] = r;
       var head = r.matrix[0], body = r.matrix.slice(1, 6), showCols = Math.min(r.cols, 8);
       $('dtPrev_' + s.key).innerHTML =
@@ -442,23 +628,26 @@
         '</tbody></table></div>';
       $('dtMsg_' + s.key).innerHTML = '<b>' + fmtN(r.rows - 1) + '</b> baris data · <b>' + fmtN(r.cols) + '</b> kolom' +
         (r.cols > showCols ? ' (pratinjau ' + showCols + ' kolom pertama)' : '') +
-        (r.sheetCount > 1 ? ' · hanya sheet pertama “' + esc(r.sheetName) + '” yang dibaca' : '');
+        (r.sheetCount > 1 ? ' · hanya sheet pertama “' + esc(r.sheetName) + '” yang dibaca' : '') +
+        (r.noteHtml || '');
     } catch (e) {
       input.value = ''; $('dtName_' + s.key).textContent = 'Pilih file CSV / Excel';
       $('dtMsg_' + s.key).textContent = '';
       notify('error', e.message || 'Gagal membaca file.', 'Management Data');
     }
+    D.parsing = false;
     refreshButtons();
   }
 
   function refreshButtons() {
-    var any = false;
+    var any = false, lock = D.busy || D.parsing;
     D_SOURCES.forEach(function (s) {
       var has = !!D.files[s.key]; any = any || has;
-      $('dtGo_' + s.key).disabled = D.busy || !has;
-      $('dtFile_' + s.key).disabled = D.busy;
+      $('dtGo_' + s.key).disabled = lock || !has;
+      $('dtFile_' + s.key).disabled = lock;
+      if (s.years) $('dtYear_' + s.key).disabled = D.busy;
     });
-    $('dtAll').disabled = D.busy || !any; $('dtReload').disabled = D.busy;
+    $('dtAll').disabled = lock || !any; $('dtReload').disabled = lock;
   }
 
   function setBar(key, pct, text) {
@@ -475,9 +664,9 @@
 
   // Satu sumber: begin -> chunk... -> finish. Lempar Error bila gagal.
   async function importOne(s) {
-    var f = D.files[s.key], id = null, key = s.key;
+    var f = D.files[s.key], id = null, key = srvKey(s);      // key = kunci di server; s.key = id elemen di halaman
     try {
-      setBar(key, 2, 'Menyiapkan sheet staging…');
+      setBar(s.key, 2, s.lop ? 'Menyiapkan sheet tujuan…' : 'Menyiapkan sheet staging…');
       var b = await withRetry(function () { return gas('dataImportBegin', [key, f.rows, f.cols]); }, 1);
       if (!b || !b.success) throw new Error((b && b.message) || 'Gagal memulai import.');
       id = b.importId;
@@ -488,59 +677,70 @@
         var r = await withRetry(function () { return gas('dataImportChunk', [key, id, start + 1, part]); }, 2);
         if (!r || !r.success) throw new Error((r && r.message) || 'Gagal mengirim data.');
         sent += part.length;
-        setBar(key, 5 + 85 * sent / f.rows, 'Mengirim ' + fmtN(sent) + ' / ' + fmtN(f.rows) + ' baris…');
+        setBar(s.key, 5 + 85 * sent / f.rows, 'Mengirim ' + fmtN(sent) + ' / ' + fmtN(f.rows) + ' baris…');
       }
 
-      setBar(key, 94, 'Mengganti isi sheet…');
+      setBar(s.key, 94, s.lop ? 'Memeriksa hasil…' : 'Mengganti isi sheet…');
       var fin = await gas('dataImportFinish', [key, id, f.name, f.rows, f.cols]);
       if (!fin || !fin.success) throw new Error((fin && fin.message) || 'Gagal menyelesaikan import.');
-      setBar(key, 100, '✓ ' + (fin.message || 'Import selesai.'));
+      setBar(s.key, 100, '✓ ' + (fin.message || 'Import selesai.'));
       return fin;
     } catch (e) {
       if (id) { try { await gas('dataImportAbort', [key, id]); } catch (x) {} }
-      setBar(key, 0, '✗ ' + (e.message || 'Import gagal.'));
-      $('dtBarWrap_' + key).hidden = true;
+      setBar(s.key, 0, '✗ ' + (e.message || 'Import gagal.'));
+      $('dtBarWrap_' + s.key).hidden = true;
       throw e;
     }
   }
 
   function confirmText(list) {
+    var anyLop = list.some(function (s) { return s.lop; });
     return 'Seluruh isi sheet berikut akan DIHAPUS dan diganti data baru:\n\n' + list.map(function (s) {
-      var f = D.files[s.key]; return '• ' + s.sheet + '  ←  ' + f.name + ' (' + fmtN(f.rows - 1) + ' baris)';
-    }).join('\n') + '\n\nLanjutkan?';
+      var f = D.files[s.key]; return '• ' + (s.years ? s.label + ', ' : '') + targetName(s) + '  ←  ' + f.name + ' (' + fmtN(f.rows - 1) + ' baris)';
+    }).join('\n') + (anyLop ? '\n\nCatatan: LOP IHLD ditulis langsung ke sheet tujuan. Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.' : '') + '\n\nLanjutkan?';
   }
 
   async function runList(list) {
     if (D.busy || !list.length) return;
     if (!window.confirm(confirmText(list))) return;
     D.busy = true; refreshButtons();
-    var ok = 0, failed = [];
+    var ok = 0, failed = [], lopFailed = false;
     for (var i = 0; i < list.length; i++) {
       try {
         await importOne(list[i]); ok++;
         D.files[list[i].key] = null; $('dtFile_' + list[i].key).value = '';
         $('dtName_' + list[i].key).textContent = 'Pilih file CSV / Excel'; $('dtPrev_' + list[i].key).innerHTML = '';
-      } catch (e) { failed.push(list[i].label + ': ' + (e.message || 'gagal')); }
+      } catch (e) {
+        if (list[i].lop) lopFailed = true;
+        failed.push(list[i].label + (list[i].years ? ' (' + targetName(list[i]) + ')' : '') + ': ' + (e.message || 'gagal'));
+      }
     }
     D.busy = false; refreshButtons();
-    if (failed.length) notify('error', (ok ? ok + ' sumber berhasil. ' : '') + 'Gagal:\n' + failed.join('\n') + '\n\nSheet yang gagal tidak diubah.', 'Management Data');
+    if (failed.length) notify('error', (ok ? ok + ' sumber berhasil. ' : '') + 'Gagal:\n' + failed.join('\n') +
+      '\n\n' + (lopFailed ? 'Sheet LOP IHLD mungkin terisi sebagian: ulangi import. Sheet lain yang gagal tidak diubah.' : 'Sheet yang gagal tidak diubah.'), 'Management Data');
     else notify('success', ok + ' sumber berhasil diimpor.', 'Management Data');
     loadDataStatus();
   }
   function runSingle(s) { if (D.files[s.key]) runList([s]); }
   function runAll() { runList(D_SOURCES.filter(function (s) { return D.files[s.key]; })); }
 
+  function renderStatus(s) {
+    var el = $('dtLast_' + s.key); if (!el || !D.status) return;
+    var x = D.status.sources[srvKey(s)];
+    if (!x) { el.textContent = 'Status tidak tersedia.'; return; }
+    if (!x.exists) { el.innerHTML = '<span class="mg-badge err">Sheet tidak ditemukan</span>' + (x.error ? '<br>' + esc(x.error) : ''); return; }
+    if (!s.years && x.sheetName) { s.sheet = x.sheetName; updateLabels(s); }
+    el.innerHTML = 'Sheet saat ini: <b>' + fmtN(x.rowsNow) + '</b> baris data · ' + fmtN(x.colsNow) + ' kolom<br>' +
+      (x.last ? 'Import terakhir: ' + fmtDT(x.last.at) + ' oleh ' + esc(x.last.by) + ' · ' + esc(x.last.file || '-') + ' (' + fmtN(x.last.rows) + ' baris)' : 'Belum pernah diimpor lewat DIGIMON.');
+  }
+
   async function loadDataStatus() {
     D_SOURCES.forEach(function (s) { var el = $('dtLast_' + s.key); if (el && !D.busy) el.textContent = 'Memuat status…'; });
     try {
       var r = await gas('getDataImportStatus', []);
       if (!r || !r.success) throw new Error((r && r.message) || 'Gagal memuat status.');
-      D_SOURCES.forEach(function (s) {
-        var x = r.sources[s.key], el = $('dtLast_' + s.key); if (!el) return;
-        if (!x.exists) { el.innerHTML = '<span class="mg-badge err">Sheet tidak ditemukan</span>'; return; }
-        el.innerHTML = 'Sheet saat ini: <b>' + fmtN(x.rowsNow) + '</b> baris data · ' + fmtN(x.colsNow) + ' kolom<br>' +
-          (x.last ? 'Import terakhir: ' + fmtDT(x.last.at) + ' oleh ' + esc(x.last.by) + ' · ' + esc(x.last.file || '-') + ' (' + fmtN(x.last.rows) + ' baris)' : 'Belum pernah diimpor lewat DIGIMON.');
-      });
+      D.status = r;
+      D_SOURCES.forEach(renderStatus);
     } catch (e) {
       D_SOURCES.forEach(function (s) { var el = $('dtLast_' + s.key); if (el) el.textContent = e.message || 'Gagal memuat status.'; });
     }

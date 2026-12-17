@@ -592,9 +592,12 @@
       '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
   }
 
+  function dtGroupSources(id) { return D_SOURCES.filter(function (s) { return s.group === id; }); }
+
   function dtShowTab(id) {
     D.tab = id;
     D_GROUPS.forEach(function (g) {
+      var all = $('dtAll_' + g.id); if (all) all.hidden = g.id !== id;     // tombol "Import semua" hanya untuk tab aktif
       $('dtPanel_' + g.id).hidden = g.id !== id;
       $('dtTab_' + g.id).classList.toggle('on', g.id === id);
     });
@@ -609,14 +612,17 @@
           '<div class="mg-tabs" id="dtTabs" style="margin-bottom:12px">' + D_GROUPS.map(function (g) {
             return '<button type="button" data-g="' + g.id + '" id="dtTab_' + g.id + '"' + (g.id === D.tab ? ' class="on"' : '') + '>' + esc(g.label) + '</button>';
           }).join('') + '</div>' +
-          '<div class="mg-toolbar"><button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
+          '<div class="mg-toolbar">' + D_GROUPS.filter(function (g) { return dtGroupSources(g.id).length > 1; }).map(function (g) {
+            return '<button class="mg-btn pri" id="dtAll_' + g.id + '" disabled' + (g.id === D.tab ? '' : ' hidden') + '>Import semua ' + esc(g.label.replace('Import ', '')) + ' yang sudah dipilih</button>';
+          }).join('') + '<button class="mg-btn" id="dtReload">Muat ulang status</button></div></div>' +
         D_GROUPS.map(function (g) {
           var list = D_SOURCES.filter(function (s) { return s.group === g.id; });
           return '<section id="dtPanel_' + g.id + '"' + (g.id === D.tab ? '' : ' hidden') + '>' +
             '<p class="mg-note" style="margin:0 0 12px">' + esc(g.desc) + '</p>' +
-            (list.length > 1 ? '<div class="mg-toolbar"><button class="mg-btn pri" id="dtAll_' + g.id + '" disabled>Import semua ' + esc(g.label.replace('Import ', '')) + ' yang sudah dipilih</button></div>' : '') +
             '<div class="dt-grid">' + list.map(dtCard).join('') + '</div></section>';
-        }).join('') + '</div>';
+        }).join('') +
+        '<div class="mg-modal" id="dtModal" hidden><div class="mg-dialog mg-root" id="dtDialog" role="dialog" aria-modal="true" aria-labelledby="dtDlgTitle"></div></div>' +
+      '</div>';
 
     $('dtTabs').onclick = function (e) {
       var b = e.target.closest && e.target.closest('button[data-g]'); if (b) dtShowTab(b.dataset.g);
@@ -655,7 +661,7 @@
     } catch (e) {
       input.value = ''; $('dtName_' + s.key).textContent = 'Pilih file CSV / Excel';
       $('dtMsg_' + s.key).textContent = '';
-      notify('error', e.message || 'Gagal membaca file.', 'Management Data');
+      await dtAlert('err', 'Gagal membaca file', '<p style="margin:0">' + esc(e.message || 'File tidak bisa dibaca.') + '</p>');
     }
     D.parsing = false;
     refreshButtons();
@@ -715,33 +721,92 @@
     }
   }
 
-  function confirmText(list) {
+  // ---- Modal (pengganti confirm()/alert() bawaan browser) ----
+  // o = { tone: 'ok'|'err'|'warn'|'info', title, html, ok: 'label', cancel: 'label' (opsional) }
+  // Mengembalikan Promise<boolean>: true = tombol utama, false = Batal / Esc / klik latar.
+  function dtDialog(o) {
+    return new Promise(function (resolve) {
+      var m = $('dtModal'), d = $('dtDialog');
+      var tone = o.tone || 'info';
+      var color = { ok: '#12b76a', err: '#f04438', warn: '#f79009', info: '#2e90fa' }[tone];
+      var icon = { ok: '✓', err: '✕', warn: '!', info: 'i' }[tone];
+      d.innerHTML =
+        '<div style="display:flex;gap:12px;align-items:flex-start">' +
+          '<div aria-hidden="true" style="flex:none;width:36px;height:36px;border-radius:50%;background:' + color + '22;color:' + color + ';display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px">' + icon + '</div>' +
+          '<div style="min-width:0;flex:1"><h2 id="dtDlgTitle">' + esc(o.title) + '</h2>' +
+          '<div style="margin-top:8px;font-size:14px;line-height:1.5;overflow-wrap:anywhere">' + o.html + '</div></div></div>' +
+        '<div class="mg-actions" style="justify-content:flex-end;margin-top:18px">' +
+          (o.cancel ? '<button type="button" class="mg-btn" id="dtDlgNo">' + esc(o.cancel) + '</button>' : '') +
+          '<button type="button" class="mg-btn pri" id="dtDlgOk">' + esc(o.ok || 'OK') + '</button></div>';
+      var prev = document.activeElement;
+      function close(v) {
+        document.removeEventListener('keydown', onKey, true);
+        m.onclick = null; m.hidden = true;
+        if (prev && prev.focus) { try { prev.focus(); } catch (e) {} }
+        resolve(v);
+      }
+      function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); }
+        else if (e.key === 'Tab') {                              // fokus tetap di dalam modal
+          var bt = d.querySelectorAll('button'), first = bt[0], last = bt[bt.length - 1];
+          if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        }
+      }
+      $('dtDlgOk').onclick = function () { close(true); };
+      if (o.cancel) $('dtDlgNo').onclick = function () { close(false); };
+      m.onclick = function (e) { if (e.target === m) close(false); };
+      document.addEventListener('keydown', onKey, true);
+      m.hidden = false;
+      $('dtDlgOk').focus();
+    });
+  }
+  function dtList(items) {
+    return '<ul style="margin:8px 0 0;padding-left:18px">' + items.map(function (t) { return '<li style="margin:4px 0">' + t + '</li>'; }).join('') + '</ul>';
+  }
+  function dtAlert(tone, title, html) { return dtDialog({ tone: tone, title: title, html: html, ok: 'OK' }); }
+
+  function confirmDialog(list) {
     var anyLop = list.some(function (s) { return s.lop; });
-    return 'Seluruh isi sheet berikut akan DIHAPUS dan diganti data baru:\n\n' + list.map(function (s) {
-      var f = D.files[s.key]; return '• ' + (s.tabYear ? s.label + ', ' : '') + targetName(s) + '  ←  ' + f.name + ' (' + fmtN(f.rows - 1) + ' baris)';
-    }).join('\n') + (anyLop ? '\n\nCatatan: LOP IHLD ditulis langsung ke sheet tujuan. Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.' : '') + '\n\nLanjutkan?';
+    return {
+      tone: 'warn', title: 'Ganti isi sheet?', ok: 'Ya, import', cancel: 'Batal',
+      html: '<p style="margin:0">Seluruh isi sheet berikut akan <b>dihapus dan diganti</b> data baru:</p>' +
+        dtList(list.map(function (s) {
+          var f = D.files[s.key];
+          return '<b>' + esc((s.tabYear ? s.label + ', ' : '') + targetName(s)) + '</b> ← ' + esc(f.name) + ' (' + fmtN(f.rows - 1) + ' baris)';
+        })) +
+        (anyLop ? '<p style="margin:12px 0 0;color:var(--mg-mut)">Catatan: LOP IHLD ditulis langsung ke sheet tujuan. Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.</p>' : '')
+    };
   }
 
   async function runList(list) {
     if (D.busy || !list.length) return;
-    if (!window.confirm(confirmText(list))) return;
+    if (!(await dtDialog(confirmDialog(list)))) return;
     D.busy = true; refreshButtons();
-    var ok = 0, failed = [], lopFailed = false;
+    var done = [], failed = [], lopFailed = false;
     for (var i = 0; i < list.length; i++) {
       try {
-        await importOne(list[i]); ok++;
+        var fin = await importOne(list[i]);
+        done.push(esc(fin.message || (list[i].label + ' berhasil diimpor.')));
         D.files[list[i].key] = null; $('dtFile_' + list[i].key).value = '';
         $('dtName_' + list[i].key).textContent = 'Pilih file CSV / Excel'; $('dtPrev_' + list[i].key).innerHTML = '';
       } catch (e) {
         if (list[i].lop) lopFailed = true;
-        failed.push(list[i].label + ': ' + (e.message || 'gagal'));
+        failed.push('<b>' + esc(list[i].label) + '</b>: ' + esc(e.message || 'gagal'));
       }
     }
     D.busy = false; refreshButtons();
-    if (failed.length) notify('error', (ok ? ok + ' sumber berhasil. ' : '') + 'Gagal:\n' + failed.join('\n') +
-      '\n\n' + (lopFailed ? 'Sheet LOP IHLD mungkin terisi sebagian: ulangi import. Sheet lain yang gagal tidak diubah.' : 'Sheet yang gagal tidak diubah.'), 'Management Data');
-    else notify('success', ok + ' sumber berhasil diimpor.', 'Management Data');
     loadDataStatus();
+    if (failed.length) {
+      await dtAlert('err', 'Import gagal',
+        (done.length ? '<p style="margin:0">' + done.length + ' sumber berhasil:</p>' + dtList(done) : '') +
+        '<p style="margin:' + (done.length ? '12px' : '0') + ' 0 0">Gagal:</p>' + dtList(failed) +
+        '<p style="margin:12px 0 0;color:var(--mg-mut)">' + (lopFailed
+          ? 'Sheet LOP IHLD mungkin terisi sebagian: ulangi import. Sheet lain yang gagal tidak diubah.'
+          : 'Sheet yang gagal tidak diubah.') + '</p>');
+    } else {
+      await dtAlert('ok', 'Import selesai', dtList(done));
+    }
   }
   function runSingle(s) { if (D.files[s.key]) runList([s]); }
   function runAll(group) { runList(D_SOURCES.filter(function (s) { return s.group === group && D.files[s.key]; })); }

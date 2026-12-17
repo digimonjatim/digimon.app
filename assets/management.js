@@ -298,21 +298,22 @@
      DATA — import EBIS (Retail, Datin, OLO), UNTSEL (sheet per tahun) dan LOP IHLD ke Google Sheet.
      File dibaca di browser, dikirim bertahap ke Edge Function "data-import" (Supabase),
      dan isi sheet tujuan DIGANTI total (dihapus lalu diisi data baru).
-     LOP IHLD: 23 kolom dipilih di browser (District/Sub District dari sheet MAPPING).
+     Data diolah di browser (kolom dipilih/dihitung, District/Sub District/Branch/Cluster/WOK dari sheet MAPPING) sebelum dikirim.
+     Tiap fitur (EBIS, UNTSEL, LOP IHLD) menulis ke spreadsheet Google yang berbeda.
      Backend: supabase/functions/data-import (hanya administrator).
      ===================================================================== */
   var D_SOURCES = [
-    { key: 'RETAIL',  sheet: 'IMPORT | RETAIL', label: 'EBIS Retail', group: 'EBIS' },
-    { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin', group: 'EBIS' },
-    { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO', group: 'EBIS' },
-    // UNTSEL: spreadsheet yang sama dengan EBIS, satu card per tahun (sheet "2023" .. "2027"; kunci server = UNTSEL_<tahun>)
-    { key: 'UNTSEL_2023', sheet: '2023', label: 'UNTSEL 2023', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
-    { key: 'UNTSEL_2024', sheet: '2024', label: 'UNTSEL 2024', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
-    { key: 'UNTSEL_2025', sheet: '2025', label: 'UNTSEL 2025', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
-    { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
-    { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
+    { key: 'RETAIL',  sheet: 'IMPORT | RETAIL', label: 'EBIS Retail', group: 'EBIS', spec: 'RETAIL' },
+    { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin', group: 'EBIS', spec: 'DATIN' },
+    { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO', group: 'EBIS', spec: 'OLO' },
+    // UNTSEL: spreadsheet sendiri (terpisah dari EBIS), satu card per tahun (sheet "2023" .. "2027"; kunci server = UNTSEL_<tahun>)
+    { key: 'UNTSEL_2023', sheet: '2023', label: 'UNTSEL 2023', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
+    { key: 'UNTSEL_2024', sheet: '2024', label: 'UNTSEL 2024', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
+    { key: 'UNTSEL_2025', sheet: '2025', label: 'UNTSEL 2025', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
+    { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
+    { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
-    { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
+    { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, spec: 'LOP' }
   ];
   // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
   var D_DOWNLOAD = {
@@ -333,9 +334,9 @@
     { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
   ];
   var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
-  // File UNTSEL > D_DIRECT_ABOVE sel ditulis langsung (tanpa staging) oleh server — harus sama dengan UNTSEL_DIRECT_ABOVE di Edge Function.
+  // File hasil olah > D_DIRECT_ABOVE sel ditulis langsung (tanpa staging) oleh server — harus sama dengan DIRECT_ABOVE di Edge Function.
   var D_DIRECT_ABOVE = 1500000;
-  var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
+  var D_MAX_CELLS = 4500000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
   var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
   var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
   var xlsxPromise = null;
@@ -365,32 +366,6 @@
     if (typeof v === 'number') return isFinite(v) ? v : '';
     if (typeof v === 'boolean') return v;
     return String(v);
-  }
-
-  // File (.csv / .xlsx / .xls) -> { matrix, rows, cols }. Sheet pertama dipakai; baris 1 = header.
-  async function parseDataFile(file, s) {
-    await loadXlsx();
-    var wb;
-    if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
-      wb = XLSX.read(await file.text(), { type: 'string', raw: true });          // raw: teks apa adanya, tidak ditebak
-    } else {
-      wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-    }
-    var ws = wb.Sheets[wb.SheetNames[0]];
-    if (!ws) throw new Error('File tidak berisi sheet.');
-    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
-    var m = aoa.map(function (r) { return r.map(dtCell); });
-    // buang baris kosong di ujung & kolom kosong di ujung
-    function empty(v) { return v === '' || v == null; }
-    while (m.length && m[m.length - 1].every(empty)) m.pop();
-    var cols = 0;
-    m.forEach(function (r) { for (var c = r.length - 1; c >= 0; c--) { if (!empty(r[c])) { if (c + 1 > cols) cols = c + 1; break; } } });
-    if (m.length < 2 || cols < 1) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
-    if (cols > D_MAX_COLS) throw new Error('Jumlah kolom (' + cols + ') melebihi batas ' + D_MAX_COLS + '.');
-    var maxC = (s && s.maxCells) || D_MAX_CELLS;
-    if (m.length * cols > maxC) throw new Error('File terlalu besar (' + fmtN(m.length * cols) + ' sel; batas ' + fmtN(maxC) + ').');
-    m = m.map(function (r) { var o = r.slice(0, cols); while (o.length < cols) o.push(''); return o; });
-    return { matrix: m, rows: m.length, cols: cols, sheetName: wb.SheetNames[0], sheetCount: wb.SheetNames.length };
   }
 
   // Import data berjalan lewat Edge Function "data-import" (Supabase -> Google Sheets API), BUKAN GAS.
@@ -429,110 +404,224 @@
     return r;
   }
 
-  // <LOP-START>
+  // <TR-START>
   /* ---------------------------------------------------------------------
-     LOP IHLD — dari file Excel/CSV asli (±58 kolom) diambil 23 kolom saja.
-     Urutan kolom hasil = urutan di bawah. Nama kolom di file dicocokkan tanpa
-     peduli huruf besar/kecil, spasi ganda, spasi di awal/akhir, dan "_".
-       src   = nama kolom di file (alias dipisah koma; yang pertama ketemu dipakai)
-       kind  = 'district' / 'sub' -> dari sheet MAPPING berdasarkan STO
-               'odp'              -> ODP Real; bila "-" pakai ODP Plan; hasil kosong -> 0
-       dashZero                   -> nilai "-" diganti 0
-     --------------------------------------------------------------------- */
-  var LOP_OUT = [
-    { out: 'Dibuat',            src: ['DIBUAT'] },
-    { out: 'District',          kind: 'district' },
-    { out: 'Sub District',      kind: 'sub' },
-    { out: 'Telkomsel Branch',  src: ['TELKOMSEL BRANCH'] },
-    { out: 'Telkomsel Cluster', src: ['TELKOMSEL CLUSTER'] },
-    { out: 'WOK',               src: ['WOK'] },
-    { out: 'STO',               src: ['STO'], isSto: true },
-    { out: 'Status Order',      src: ['STATUS ORDER'] },
-    { out: 'iHLD LoP ID',       src: ['IHLD LOP ID'] },
-    { out: 'Nama Proyek',       src: ['NAMA PROYEK'] },
-    { out: 'Tipe Desain',       src: ['TIPE DESAIN', 'TIPE DESIGN'] },
-    { out: 'Total ODP',         kind: 'odp' },
-    { out: 'Total Port',        src: ['TOTAL PORT'] },
-    { out: 'Total BOQ',         src: ['TOTAL BOQ'] },
-    { out: 'Capex per Port',    src: ['CAPEX PER PORT'], dashZero: true },   // "-" -> 0
-    { out: 'Nama CFU',          src: ['NAMA CFU'] },
-    { out: 'Kategori',          src: ['KATEGORI'] },
-    { out: 'Jenis Program',     src: ['JENIS PROGRAM'] },
-    { out: 'Batch Program',     src: ['BATCH PROGRAM'] },
-    { out: 'ODP Go Live',       src: ['ODP GO LIVE'] },
-    { out: 'Status Proyek',     src: ['STATUS PROYEK'] },
-    { out: 'Diperbarui Pada',   src: ['DIPERBARUI PADA'] },
-    { out: 'Export Pada',       src: ['EXPORT PADA'] }
-  ];
-  var LOP_ODP_REAL = ['ODP REAL'], LOP_ODP_PLAN = ['ODP PLAN'];
-  var LOP_CHUNK_ROWS = 5000;
+     OLAH DATA SEBELUM IMPORT — file asli (CSV / Excel) diolah di browser menjadi
+     kolom hasil di bawah, baru dikirim ke Google Sheet. Tiap sumber punya spesifikasi
+     kolom sendiri (TR_SPECS). Nama kolom di file dicocokkan tanpa peduli huruf
+     besar/kecil, spasi ganda/di awal/di akhir, dan "_".
 
-  function lopNorm(h) { return String(h == null ? '' : h).replace(/[\u00a0\u200b]/g, ' ').replace(/[_\s]+/g, ' ').trim().toUpperCase(); }
-  function stoKey(v) { return String(v == null ? '' : v).replace(/[\u00a0\u200b]/g, ' ').trim().toUpperCase().replace(/\s+/g, ' '); }
+     Jenis kolom:
+       src:['Nama Kolom', alias...]  Data langsung (alias pertama yang ada di file dipakai).
+                                     Bila kolomnya TIDAK ADA di file, hasilnya "-".
+       map:'district'|'sub'|'branch'|'cluster'|'wok'
+                                     Dari sheet MAPPING (di spreadsheet yang sama dengan tujuan import) berdasarkan STO
+       pick:[[kolom], [kolom], ...]  Bertingkat: ambil kolom pertama yang nilainya bukan "-"
+                                     (dan tidak kosong). Bila semuanya "-", dipakai nilai
+                                     kolom TERAKHIR. Kolom yang tidak ada di file dilewati
+                                     (semua tidak ada -> "-"). blank = hasil "" bila semuanya kosong.
+       constant:'teks'               Teks tetap
+       stamp:true                    Waktu import (diisi saat tombol import dijalankan)
+       kind:'odp'                    LOP IHLD: ODP Real; bila "-" pakai ODP Plan; kosong -> 0
+       dashZero:true                 Nilai "-" diganti 0
+     --------------------------------------------------------------------- */
+  var TR_MAPIDX = { district: 1, sub: 2, branch: 3, cluster: 4, wok: 5 };   // urutan di respons server
+
+  function trHead() {
+    return [
+      { out: 'Dibuat',       src: ['Dibuat'] },
+      { out: 'District',     map: 'district' },
+      { out: 'Sub District', map: 'sub' },
+      { out: 'Branch',       map: 'branch' },
+      { out: 'Cluster',      map: 'cluster' },
+      { out: 'WOK',          map: 'wok' },
+      { out: 'STO',          src: ['STO'], isSto: true }
+    ];
+  }
+  // Kolom bersama Retail / Datin / OLO / UNTSEL (di antara kolom khusus tiap sumber)
+  function trMid(statusCol) {
+    return [
+      { out: 'Latitude',  src: ['Latitude'] },
+      { out: 'Longitude', src: ['Longitude'] },
+      { out: 'Segment',   src: ['Segment'] },
+      { out: 'Source App', src: ['Source App'] },
+      { out: 'Status Order', pick: [[statusCol], ['Validasi Planning']] },
+      { out: 'iHLD LoP ID',  src: ['iHLD LoP ID'] },
+      { out: 'Nama Proyek',  src: ['Nama Proyek'] },
+      { out: 'Tipe Desain',  src: ['Tipe Desain', 'Tipe Design'] },
+      { out: 'Total ODP',    src: ['ODP Total'] },
+      { out: 'Total Port',   src: ['Total Port'] },
+      { out: 'Total BOQ',    src: ['Total BOQ'] },
+      { out: 'Capex per Port', src: ['Capex per Port'] }
+    ];
+  }
+  function trTail() {
+    return [
+      { out: 'Batch Program',   src: ['Batch Program'] },
+      { out: 'ODP Go Live',     src: ['ODP Go Live'] },
+      { out: 'Status Proyek',   src: ['Status Proyek'] }
+    ];
+  }
+  function trEnd() {
+    return [
+      { out: 'Diperbarui Pada', src: ['Diperbarui Pada'] },
+      { out: 'Export Pada',     stamp: true },
+      { out: 'Tahun',           src: ['Tahun'] }
+    ];
+  }
+
+  var TR_SPECS = {
+    // EBIS Retail & UNTSEL (kolomnya sama)
+    RETAIL: [].concat(
+      trHead(),
+      [{ out: 'Order ID', pick: [['Star Click ID'], ['Track ID'], ['Ticket ID']] }],
+      trMid('Status Order'),
+      [{ out: 'Nama CFU',      src: ['Nama CFU'] },
+       { out: 'Jenis Program', src: ['Jenis Program'] }],
+      trTail(),
+      // Real Go Live diutamakan; bila kosong/"-" dipakai Tanggal Go Live Nimon
+      [{ out: 'Tanggal Go Live', pick: [['Real Go Live'], ['Tanggal Go Live Nimon']], blank: true }],
+      trEnd()
+    ),
+    DATIN: [].concat(
+      trHead(),
+      [{ out: 'Order ID', src: ['Service Account ID'] }],
+      trMid('Status'),
+      [{ out: 'Nama CFU',      src: ['CFU'] },
+       { out: 'Jenis Program', src: ['Jenis Program'] }],
+      trTail(),
+      [{ out: 'Tanggal Go Live', src: ['Real Go Live'] }],
+      trEnd()
+    ),
+    OLO: [].concat(
+      trHead(),
+      [{ out: 'Order ID', src: ['Nomor Order'] }],
+      trMid('Status'),
+      [{ out: 'Nama CFU',      src: ['Nama CFU'] },
+       { out: 'Jenis Program', constant: 'OLO' }],
+      trTail(),
+      [{ out: 'Tanggal Go Live', src: ['Tanggal Go Live'] }],
+      trEnd()
+    ),
+    // LOP IHLD: 23 kolom terpilih dari file asli (±58 kolom)
+    LOP: [
+      { out: 'Dibuat',            src: ['Dibuat'] },
+      { out: 'District',          map: 'district' },
+      { out: 'Sub District',      map: 'sub' },
+      { out: 'Telkomsel Branch',  src: ['Telkomsel Branch'] },
+      { out: 'Telkomsel Cluster', src: ['Telkomsel Cluster'] },
+      { out: 'WOK',               src: ['WOK'] },
+      { out: 'STO',               src: ['STO'], isSto: true },
+      { out: 'Status Order',      src: ['Status Order'] },
+      { out: 'iHLD LoP ID',       src: ['iHLD LoP ID'] },
+      { out: 'Nama Proyek',       src: ['Nama Proyek'] },
+      { out: 'Tipe Desain',       src: ['Tipe Desain', 'Tipe Design'] },
+      { out: 'Total ODP',         kind: 'odp' },
+      { out: 'Total Port',        src: ['Total Port'] },
+      { out: 'Total BOQ',         src: ['Total BOQ'] },
+      { out: 'Capex per Port',    src: ['Capex per Port'], dashZero: true },
+      { out: 'Nama CFU',          src: ['Nama CFU'] },
+      { out: 'Kategori',          src: ['Kategori'] },
+      { out: 'Jenis Program',     src: ['Jenis Program'] },
+      { out: 'Batch Program',     src: ['Batch Program'] },
+      { out: 'ODP Go Live',       src: ['ODP Go Live'] },
+      { out: 'Status Proyek',     src: ['Status Proyek'] },
+      { out: 'Diperbarui Pada',   src: ['Diperbarui Pada'] },
+      { out: 'Export Pada',       src: ['Export Pada'] }
+    ]
+  };
+  var TR_CHUNK_ROWS = 5000;
+
+  function lopNorm(h) { return String(h == null ? '' : h).replace(/[\u00a0\u200b\ufeff]/g, ' ').replace(/[_\s]+/g, ' ').trim().toUpperCase(); }
+  function stoKey(v) { return String(v == null ? '' : v).replace(/[\u00a0\u200b\ufeff]/g, ' ').trim().toUpperCase().replace(/\s+/g, ' '); }
   function lopNum(v) {
     if (typeof v === 'number') return v;
     var s = String(v == null ? '' : v).replace(/\s/g, '');
     return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : v;
   }
-
-  // Cocokkan header file dengan kolom yang dibutuhkan. Mengembalikan { idx, missing }.
-  function lopResolve(headRow) {
-    var pos = {};
-    headRow.forEach(function (h, i) { var k = lopNorm(h); if (k && !Object.prototype.hasOwnProperty.call(pos, k)) pos[k] = i; });
-    function find(names) { for (var i = 0; i < names.length; i++) if (Object.prototype.hasOwnProperty.call(pos, names[i])) return pos[names[i]]; return -1; }
-    var missing = [], idx = [], real = find(LOP_ODP_REAL), plan = find(LOP_ODP_PLAN), sto = -1;
-    LOP_OUT.forEach(function (c) {
-      if (c.kind === 'district' || c.kind === 'sub') { idx.push(-2); return; }
-      if (c.kind === 'odp') {
-        if (real < 0) missing.push('ODP Real');
-        if (plan < 0) missing.push('ODP Plan');
-        idx.push(-3); return;
-      }
-      var i = find(c.src);
-      if (i < 0) missing.push(c.out);
-      if (c.isSto) sto = i;
-      idx.push(i);
-    });
-    return { idx: idx, missing: missing, real: real, plan: plan, sto: sto };
+  function trMissing(v) { var t = String(v == null ? '' : v).trim(); return t === '' || t === '-'; }
+  function trStamp() {
+    var d = new Date();
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
   }
 
-  // Satu baris sumber -> satu baris hasil (23 kolom). map = { STO: [district, subDistrict] }.
-  function lopRow(row, res, map, stat) {
-    var out = new Array(LOP_OUT.length), nonEmpty = false, sto = stoKey(row[res.sto]);
-    for (var c = 0; c < LOP_OUT.length; c++) {
-      var k = res.idx[c], v;
-      if (k === -2) {
-        var m = sto ? map[sto] : null;
-        v = m ? m[LOP_OUT[c].kind === 'district' ? 0 : 1] : '';
-        out[c] = v; continue;
+  // Cocokkan header file dengan spesifikasi. Kolom yang tidak ada TIDAK membuat error:
+  // data langsung -> "-" (i = -1). Hasil: { cols, missing, total, found, sto, stampCol }.
+  // total/found = jumlah kolom sumber yang dibutuhkan / yang ditemukan (untuk pengaman salah file).
+  function trResolve(spec, headRow) {
+    var pos = {};
+    headRow.forEach(function (h, i) { var k = lopNorm(h); if (k && !Object.prototype.hasOwnProperty.call(pos, k)) pos[k] = i; });
+    function find(names) {
+      for (var i = 0; i < names.length; i++) { var k = lopNorm(names[i]); if (Object.prototype.hasOwnProperty.call(pos, k)) return pos[k]; }
+      return -1;
+    }
+    var missing = [], cols = [], sto = -1, stampCol = -1, total = 0, found = 0;
+    function check(names, idx) { total++; if (idx >= 0) found++; else if (missing.indexOf(names[0]) < 0) missing.push(names[0]); return idx; }
+    spec.forEach(function (c, n) {
+      if (c.map)              { cols.push({ t: 'map', k: TR_MAPIDX[c.map] }); return; }
+      if (c.stamp)            { cols.push({ t: 'stamp' }); stampCol = n; return; }
+      if (c.constant !== undefined) { cols.push({ t: 'const', v: c.constant }); return; }
+      if (c.kind === 'odp') {
+        cols.push({ t: 'odp', real: check(['ODP Real'], find(['ODP Real'])), plan: check(['ODP Plan'], find(['ODP Plan'])) }); return;
       }
-      if (k === -3) {
-        var r = row[res.real], rs = (r == null ? '' : String(r)).trim();
-        var pick = (rs === '-') ? row[res.plan] : r;          // ODP Real "-" -> ODP Plan
-        v = lopNum(dtCell(pick));
+      if (c.pick) {
+        var idxs = [];
+        c.pick.forEach(function (g) { var i = check(g, find(g)); if (i >= 0) idxs.push(i); });
+        cols.push({ t: 'pick', idxs: idxs, blank: !!c.blank }); return;
+      }
+      var i2 = check(c.src, find(c.src));
+      if (c.isSto) sto = i2;
+      cols.push({ t: 'src', i: i2, dashZero: !!c.dashZero });
+    });
+    return { cols: cols, missing: missing, total: total, found: found, sto: sto, stampCol: stampCol };
+  }
+
+  // Satu baris sumber -> satu baris hasil. map = { STO: [sto, district, sub, branch, cluster, wok] }.
+  function trRow(row, res, map, stat) {
+    var out = new Array(res.cols.length), nonEmpty = false, sto = stoKey(row[res.sto]), m = sto ? map[sto] : null;
+    for (var c = 0; c < res.cols.length; c++) {
+      var p = res.cols[c], v;
+      if (p.t === 'map')   { out[c] = m ? (m[p.k] || '') : ''; continue; }
+      if (p.t === 'stamp') { out[c] = ''; continue; }                    // diisi saat import
+      if (p.t === 'const') { out[c] = p.v; continue; }
+      if (p.t === 'odp') {
+        var r = p.real >= 0 ? row[p.real] : '-', rs = (r == null ? '' : String(r)).trim();   // kolom tidak ada = "-"
+        v = lopNum(dtCell(rs === '-' ? (p.plan >= 0 ? row[p.plan] : '-') : r));            // ODP Real "-" -> ODP Plan
         if (v === '' || (typeof v === 'string' && v.trim() === '-')) v = 0;   // kosong / "-" -> 0
         out[c] = v; if (v !== 0) nonEmpty = true; continue;
       }
-      v = dtCell(row[k]);
-      if (v !== '') nonEmpty = true;
-      if (LOP_OUT[c].dashZero && typeof v === 'string' && v.trim() === '-') v = 0;
+      if (p.t === 'pick') {
+        v = '-';                                                         // tidak ada kolom sama sekali = "-"
+        for (var j = 0; j < p.idxs.length; j++) {
+          var cand = dtCell(row[p.idxs[j]]);
+          v = cand;                                                      // bila semua "-", nilai kolom terakhir yang dipakai
+          if (!trMissing(cand)) break;
+        }
+        if (p.blank && trMissing(v)) v = '';
+        out[c] = v; if (v !== '') nonEmpty = true; continue;
+      }
+      if (p.i < 0) v = '-';                                               // data langsung: kolom tidak ada di file -> "-"
+      else { v = dtCell(row[p.i]); if (v !== '') nonEmpty = true; }
+      if (p.dashZero && typeof v === 'string' && v.trim() === '-') v = 0;
       out[c] = v;
     }
-    if (!nonEmpty) return null;                       // baris kosong
+    if (!nonEmpty) return null;                                           // baris kosong
     if (!sto) stat.noSto++;
-    else if (!map[sto]) { stat.miss++; if (stat.sample.length < 5 && stat.sample.indexOf(sto) < 0) stat.sample.push(sto); }
+    else if (!m) { stat.miss++; if (stat.sample.length < 5 && stat.sample.indexOf(sto) < 0) stat.sample.push(sto); }
     return out;
   }
 
-  async function parseLopFile(file, onProgress) {
+  async function parseTransformFile(file, s, onProgress) {
+    var spec = TR_SPECS[s.spec];
+    if (!spec) throw new Error('Spesifikasi kolom untuk ' + s.label + ' tidak ditemukan.');
     await loadXlsx();
     var tick = function () { return new Promise(function (r) { setTimeout(r, 0); }); };
 
     if (onProgress) onProgress('Mengambil tabel MAPPING…');
-    var mr = await callData('mapping', {});
+    var mr = await callData('mapping', { key: srvKey(s) });
     if (!mr || mr.success === false) throw new Error((mr && mr.message) || 'Gagal mengambil sheet MAPPING.');
     var map = {};
-    (mr.map || []).forEach(function (x) { map[stoKey(x[0])] = [x[1] || '', x[2] || '']; });
+    (mr.map || []).forEach(function (x) { map[stoKey(x[0])] = x; });
 
     if (onProgress) onProgress('Membaca file… file besar bisa memakan beberapa puluh detik, jangan tutup halaman ini.');
     await tick();
@@ -555,31 +644,32 @@
       return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false, range: { s: { r: r0, c: 0 }, e: { r: r1, c: lastC } } });
     }
     var head = slice(rng.s.r, rng.s.r)[0] || [];
-    var res = lopResolve(head);
-    if (res.missing.length) {
-      throw new Error('Kolom berikut tidak ditemukan di file: ' + res.missing.join(', ') + '. Periksa nama kolom di baris pertama file.');
+    var res = trResolve(spec, head);
+    // Pengaman salah file: sheet tujuan DIGANTI seluruhnya, jadi file yang hampir tidak cocok ditolak.
+    if (res.total && res.found * 2 < res.total) {
+      throw new Error('File sepertinya bukan file ' + s.label + ': hanya ' + res.found + ' dari ' + res.total + ' kolom yang dikenali. Tidak ditemukan: ' + res.missing.join(', ') + '.');
     }
 
     var total = rng.e.r - rng.s.r, stat = { miss: 0, noSto: 0, sample: [] };
-    var matrix = [LOP_OUT.map(function (c) { return c.out; })];
-    for (var r0 = rng.s.r + 1; r0 <= rng.e.r; r0 += LOP_CHUNK_ROWS) {
-      var part = slice(r0, Math.min(rng.e.r, r0 + LOP_CHUNK_ROWS - 1));
-      for (var i = 0; i < part.length; i++) { var o = lopRow(part[i], res, map, stat); if (o) matrix.push(o); }
-      if (onProgress) onProgress('Memproses baris ' + fmtN(Math.min(r0 - rng.s.r + LOP_CHUNK_ROWS - 1, total)) + ' / ' + fmtN(total) + '…');
+    var matrix = [spec.map(function (c) { return c.out; })];
+    for (var r0 = rng.s.r + 1; r0 <= rng.e.r; r0 += TR_CHUNK_ROWS) {
+      var part = slice(r0, Math.min(rng.e.r, r0 + TR_CHUNK_ROWS - 1));
+      for (var i = 0; i < part.length; i++) { var o = trRow(part[i], res, map, stat); if (o) matrix.push(o); }
+      if (onProgress) onProgress('Memproses baris ' + fmtN(Math.min(r0 - rng.s.r + TR_CHUNK_ROWS - 1, total)) + ' / ' + fmtN(total) + '…');
       await tick();
     }
     wb = null; ws = null;                              // lepaskan memori file asli
 
     if (matrix.length < 2) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
-    var maxC = 4500000;
-    if (matrix.length * LOP_OUT.length > maxC) throw new Error('File terlalu besar (' + fmtN(matrix.length * LOP_OUT.length) + ' sel; batas ' + fmtN(maxC) + ').');
+    if (matrix.length * spec.length > D_MAX_CELLS) throw new Error('File terlalu besar (' + fmtN(matrix.length * spec.length) + ' sel; batas ' + fmtN(D_MAX_CELLS) + ').');
 
     var note = '';
-    if (stat.miss) note += '<br>⚠ <b>' + fmtN(stat.miss) + '</b> baris memiliki STO yang tidak ada di sheet MAPPING (District & Sub District dikosongkan), mis. ' + esc(stat.sample.join(', ')) + '.';
-    if (stat.noSto) note += '<br>⚠ <b>' + fmtN(stat.noSto) + '</b> baris tanpa STO (District & Sub District dikosongkan).';
-    return { matrix: matrix, rows: matrix.length, cols: LOP_OUT.length, sheetName: sheetName, sheetCount: sheetCount, noteHtml: note };
+    if (res.missing.length) note += '<br>⚠ Kolom tidak ada di file, diisi “-”: <b>' + esc(res.missing.join(', ')) + '</b>.';
+    if (stat.miss) note += '<br>⚠ <b>' + fmtN(stat.miss) + '</b> baris memiliki STO yang tidak ada di sheet MAPPING (District, Sub District, Branch, Cluster, WOK dikosongkan), mis. ' + esc(stat.sample.join(', ')) + '.';
+    if (stat.noSto) note += '<br>⚠ <b>' + fmtN(stat.noSto) + '</b> baris tanpa STO (District, Sub District, Branch, Cluster, WOK dikosongkan).';
+    return { matrix: matrix, rows: matrix.length, cols: spec.length, sheetName: sheetName, sheetCount: sheetCount, noteHtml: note, stampCol: res.stampCol };
   }
-  // <LOP-END>
+  // <TR-END>
 
   // Kunci di server = key kartu (UNTSEL punya kartu per tahun: UNTSEL_2023 .. UNTSEL_2027).
   function srvKey(s) { return s.key; }
@@ -590,11 +680,20 @@
     if (go) go.textContent = 'Import ke ' + targetName(s);
   }
   // Apakah import sumber ini ditulis langsung ke sheet tujuan (tanpa staging)?
-  function dtDirect(s, f) { return !!s.lop || (!!s.tabYear && !!f && f.rows * f.cols > D_DIRECT_ABOVE); }
+  function dtDirect(s, f) { return !!s.lop || (!!f && f.rows * f.cols > D_DIRECT_ABOVE); }
   function srcNote(s) {
-    if (s.lop) return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet LOP IHLD) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan). Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
-    if (s.tabYear) return '<p class="mg-note">Satu file berisi data tahun ' + esc(s.sheet) + '. Seluruh isi sheet ' + esc(s.sheet) + ' diganti. File besar (lebih dari ' + fmtN(D_DIRECT_ABOVE) + ' sel) ditulis langsung ke sheet tanpa staging.</p>';
-    return '';
+    var pre = 'Kolom diolah sebelum dikirim. ';
+    var map = 'District, Sub District, Branch, Cluster, dan WOK diisi dari sheet MAPPING (di spreadsheet yang sama) berdasarkan STO. ';
+    var big = 'File besar (lebih dari ' + fmtN(D_DIRECT_ABOVE) + ' sel hasil olah) ditulis langsung ke sheet tanpa staging.';
+    var t;
+    if (s.spec === 'LOP') {
+      return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet yang sama) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan, kosong = 0); Capex per Port “-” = 0. Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
+    }
+    if (s.spec === 'RETAIL') t = 'Order ID = Star Click ID, bila “-” pakai Track ID, bila “-” pakai Ticket ID. Status Order, bila “-” pakai Validasi Planning. Tanggal Go Live = Real Go Live, bila kosong pakai Tanggal Go Live Nimon. ';
+    else if (s.spec === 'DATIN') t = 'Order ID = Service Account ID. Status Order = Status, bila “-” pakai Validasi Planning. ';
+    else t = 'Order ID = Nomor Order. Status Order = Status, bila “-” pakai Validasi Planning. Jenis Program = “OLO”. ';
+    return '<p class="mg-note">' + pre + map + t + 'Export Pada = waktu import.' +
+      (s.tabYear ? ' Satu file berisi data tahun ' + esc(s.sheet) + '; seluruh isi sheet ' + esc(s.sheet) + ' diganti.' : '') + ' ' + big + '</p>';
   }
 
   function dtCard(s) {
@@ -663,17 +762,16 @@
     D.parsing = true; refreshButtons();
     try {
       var r;
-      if (s.lop) r = await parseLopFile(f, function (t) { $('dtMsg_' + s.key).textContent = t; });
-      else r = await parseDataFile(f, s);
+      r = await parseTransformFile(f, s, function (t) { $('dtMsg_' + s.key).textContent = t; });
       r.name = f.name; D.files[s.key] = r;
-      var head = r.matrix[0], body = r.matrix.slice(1, 6), showCols = Math.min(r.cols, 8);
+      var head = r.matrix[0], body = r.matrix.slice(1, 6), showCols = r.cols;      // tampilkan SEMUA kolom hasil (tabel bisa digulir)
       $('dtPrev_' + s.key).innerHTML =
         '<div class="mg-wrap dt-prev"><table class="mg-table"><thead><tr>' +
           head.slice(0, showCols).map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
           body.map(function (row) { return '<tr>' + row.slice(0, showCols).map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
         '</tbody></table></div>';
       $('dtMsg_' + s.key).innerHTML = '<b>' + fmtN(r.rows - 1) + '</b> baris data · <b>' + fmtN(r.cols) + '</b> kolom' +
-        (r.cols > showCols ? ' (pratinjau ' + showCols + ' kolom pertama)' : '') +
+        ' (pratinjau 5 baris pertama)' +
         (r.sheetCount > 1 ? ' · hanya sheet pertama “' + esc(r.sheetName) + '” yang dibaca' : '') +
         (r.noteHtml || '');
     } catch (e) {
@@ -711,6 +809,10 @@
   // Satu sumber: begin -> chunk... -> finish. Lempar Error bila gagal.
   async function importOne(s) {
     var f = D.files[s.key], id = null, key = srvKey(s);      // key = kunci di server; s.key = id elemen di halaman
+    if (f.stampCol >= 0) {                                    // kolom "Export Pada" = waktu import
+      var stamp = trStamp();
+      for (var ri = 1; ri < f.matrix.length; ri++) f.matrix[ri][f.stampCol] = stamp;
+    }
     try {
       setBar(s.key, 2, dtDirect(s, f) ? 'Menyiapkan sheet tujuan…' : 'Menyiapkan sheet staging…');
       var b = await withRetry(function () { return gas('dataImportBegin', [key, f.rows, f.cols]); }, 1);

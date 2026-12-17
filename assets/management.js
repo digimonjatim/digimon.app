@@ -306,11 +306,11 @@
     { key: 'DATIN',   sheet: 'IMPORT | DATIN',  label: 'EBIS Datin', group: 'EBIS' },
     { key: 'OLO',     sheet: 'IMPORT | OLO',    label: 'EBIS OLO', group: 'EBIS' },
     // UNTSEL: spreadsheet yang sama dengan EBIS, satu card per tahun (sheet "2023" .. "2027"; kunci server = UNTSEL_<tahun>)
-    { key: 'UNTSEL_2023', sheet: '2023', label: 'UNTSEL 2023', group: 'UNTSEL', tabYear: true },
-    { key: 'UNTSEL_2024', sheet: '2024', label: 'UNTSEL 2024', group: 'UNTSEL', tabYear: true },
-    { key: 'UNTSEL_2025', sheet: '2025', label: 'UNTSEL 2025', group: 'UNTSEL', tabYear: true },
-    { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true },
-    { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true },
+    { key: 'UNTSEL_2023', sheet: '2023', label: 'UNTSEL 2023', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
+    { key: 'UNTSEL_2024', sheet: '2024', label: 'UNTSEL 2024', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
+    { key: 'UNTSEL_2025', sheet: '2025', label: 'UNTSEL 2025', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
+    { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
+    { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, maxCells: 4500000 },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
     { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
   ];
@@ -333,6 +333,8 @@
     { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
   ];
   var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
+  // File UNTSEL > D_DIRECT_ABOVE sel ditulis langsung (tanpa staging) oleh server — harus sama dengan UNTSEL_DIRECT_ABOVE di Edge Function.
+  var D_DIRECT_ABOVE = 1500000;
   var D_MAX_CELLS = 2000000, D_MAX_COLS = 200, D_CHUNK_CELLS = 60000;
   var XLSX_SRC = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
   var XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
@@ -587,9 +589,11 @@
     if (badge) badge.textContent = s.sheet;
     if (go) go.textContent = 'Import ke ' + targetName(s);
   }
+  // Apakah import sumber ini ditulis langsung ke sheet tujuan (tanpa staging)?
+  function dtDirect(s, f) { return !!s.lop || (!!s.tabYear && !!f && f.rows * f.cols > D_DIRECT_ABOVE); }
   function srcNote(s) {
     if (s.lop) return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet LOP IHLD) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan). Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
-    if (s.tabYear) return '<p class="mg-note">Satu file berisi data tahun ' + esc(s.sheet) + '. Seluruh isi sheet ' + esc(s.sheet) + ' diganti.</p>';
+    if (s.tabYear) return '<p class="mg-note">Satu file berisi data tahun ' + esc(s.sheet) + '. Seluruh isi sheet ' + esc(s.sheet) + ' diganti. File besar (lebih dari ' + fmtN(D_DIRECT_ABOVE) + ' sel) ditulis langsung ke sheet tanpa staging.</p>';
     return '';
   }
 
@@ -708,7 +712,7 @@
   async function importOne(s) {
     var f = D.files[s.key], id = null, key = srvKey(s);      // key = kunci di server; s.key = id elemen di halaman
     try {
-      setBar(s.key, 2, s.lop ? 'Menyiapkan sheet tujuan…' : 'Menyiapkan sheet staging…');
+      setBar(s.key, 2, dtDirect(s, f) ? 'Menyiapkan sheet tujuan…' : 'Menyiapkan sheet staging…');
       var b = await withRetry(function () { return gas('dataImportBegin', [key, f.rows, f.cols]); }, 1);
       if (!b || !b.success) throw new Error((b && b.message) || 'Gagal memulai import.');
       id = b.importId;
@@ -722,7 +726,7 @@
         setBar(s.key, 5 + 85 * sent / f.rows, 'Mengirim ' + fmtN(sent) + ' / ' + fmtN(f.rows) + ' baris…');
       }
 
-      setBar(s.key, 94, s.lop ? 'Memeriksa hasil…' : 'Mengganti isi sheet…');
+      setBar(s.key, 94, dtDirect(s, f) ? 'Memeriksa hasil…' : 'Mengganti isi sheet…');
       var fin = await gas('dataImportFinish', [key, id, f.name, f.rows, f.cols]);
       if (!fin || !fin.success) throw new Error((fin && fin.message) || 'Gagal menyelesaikan import.');
       setBar(s.key, 100, '✓ ' + (fin.message || 'Import selesai.'));
@@ -781,7 +785,7 @@
   function dtAlert(tone, title, html) { return dtDialog({ tone: tone, title: title, html: html, ok: 'OK' }); }
 
   function confirmDialog(list) {
-    var anyLop = list.some(function (s) { return s.lop; });
+    var direct = list.filter(function (s) { return dtDirect(s, D.files[s.key]); });
     return {
       tone: 'warn', title: 'Ganti isi sheet?', ok: 'Ya, import', cancel: 'Batal',
       html: '<p style="margin:0">Seluruh isi sheet berikut akan <b>dihapus dan diganti</b> data baru:</p>' +
@@ -789,7 +793,7 @@
           var f = D.files[s.key];
           return '<b>' + esc((s.tabYear ? s.label + ', ' : '') + targetName(s)) + '</b> ← ' + esc(f.name) + ' (' + fmtN(f.rows - 1) + ' baris)';
         })) +
-        (anyLop ? '<p style="margin:12px 0 0;color:var(--mg-mut)">Catatan: LOP IHLD ditulis langsung ke sheet tujuan. Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.</p>' : '')
+        (direct.length ? '<p style="margin:12px 0 0;color:var(--mg-mut)">Catatan: ' + esc(direct.map(function (s) { return s.label; }).join(', ')) + ' ditulis langsung ke sheet tujuan (data besar, tanpa staging). Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.</p>' : '')
     };
   }
 
@@ -797,7 +801,7 @@
     if (D.busy || !list.length) return;
     if (!(await dtDialog(confirmDialog(list)))) return;
     D.busy = true; refreshButtons();
-    var done = [], failed = [], lopFailed = false;
+    var done = [], failed = [], directFailed = false;
     for (var i = 0; i < list.length; i++) {
       try {
         var fin = await importOne(list[i]);
@@ -805,7 +809,7 @@
         D.files[list[i].key] = null; $('dtFile_' + list[i].key).value = '';
         $('dtName_' + list[i].key).textContent = 'Pilih file CSV / Excel'; $('dtPrev_' + list[i].key).innerHTML = '';
       } catch (e) {
-        if (list[i].lop) lopFailed = true;
+        if (dtDirect(list[i], D.files[list[i].key])) directFailed = true;
         failed.push('<b>' + esc(list[i].label) + '</b>: ' + esc(e.message || 'gagal'));
       }
     }
@@ -815,8 +819,8 @@
       await dtAlert('err', 'Import gagal',
         (done.length ? '<p style="margin:0">' + done.length + ' sumber berhasil:</p>' + dtList(done) : '') +
         '<p style="margin:' + (done.length ? '12px' : '0') + ' 0 0">Gagal:</p>' + dtList(failed) +
-        '<p style="margin:12px 0 0;color:var(--mg-mut)">' + (lopFailed
-          ? 'Sheet LOP IHLD mungkin terisi sebagian: ulangi import. Sheet lain yang gagal tidak diubah.'
+        '<p style="margin:12px 0 0;color:var(--mg-mut)">' + (directFailed
+          ? 'Sheet yang ditulis langsung (data besar) mungkin terisi sebagian: ulangi import. Sheet lain yang gagal tidak diubah.'
           : 'Sheet yang gagal tidak diubah.') + '</p>');
     } else {
       await dtAlert('ok', 'Import selesai', dtList(done));

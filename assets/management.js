@@ -312,7 +312,7 @@
     { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true },
     { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
-    { key: 'LOPIHLD', sheet: 'LOP IHLD',        label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
+    { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
   ];
   // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
   var D_DOWNLOAD = {
@@ -594,16 +594,16 @@
   }
 
   function dtCard(s) {
-    return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge" id="dtSheet_' + s.key + '">' + esc(s.sheet) + '</span></h3>' +
+    return '<div class="mg-card dt-card" data-k="' + s.key + '"><h3>' + esc(s.label) + ' <span class="mg-badge" id="dtSheet_' + s.key + '">' + esc(s.sheet) + '</span>' +
+      (D_DOWNLOAD[s.key] ? '<a class="mg-btn sm" id="dtDl_' + s.key + '" href="' + esc(D_DOWNLOAD[s.key]) + '" target="_blank" rel="noopener noreferrer" style="margin-left:auto;display:inline-flex;align-items:center;text-decoration:none" title="Buka halaman unduh data di portal IHLD (tab baru)">Download data</a>' : '') +
+      '</h3>' +
       srcNote(s) +
       '<p class="mg-note" id="dtLast_' + s.key + '">Memuat status…</p>' +
       '<label class="dt-drop"><input type="file" id="dtFile_' + s.key + '" accept="' + (s.lop ? '.xlsx,.xls,.csv,text/csv' : '.csv,.xlsx,.xls,text/csv') + '"><span id="dtName_' + s.key + '">Pilih file CSV / Excel</span></label>' +
       '<div id="dtPrev_' + s.key + '"></div>' +
       '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
       '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
-      '<div class="mg-toolbar" style="margin:0"><button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button>' +
-      (D_DOWNLOAD[s.key] ? '<a class="mg-btn" id="dtDl_' + s.key + '" href="' + esc(D_DOWNLOAD[s.key]) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none" title="Buka halaman unduh data di portal IHLD (tab baru)">Download data</a>' : '') +
-      '</div></div>';
+      '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
   }
 
   function dtGroupSources(id) { return D_SOURCES.filter(function (s) { return s.group === id; }); }

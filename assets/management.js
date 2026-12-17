@@ -424,6 +424,8 @@
        stamp:true                    Waktu import (diisi saat tombol import dijalankan)
        kind:'odp'                    LOP IHLD: ODP Real; bila "-" pakai ODP Plan; kosong -> 0
        dashZero:true                 Nilai "-" diganti 0
+       emptyZero:true                Nilai kosong (atau kolomnya tidak ada) diganti 0
+       coord:true                    Koordinat: format teks Decimal Degrees (DD), mis. '-7.250445
      --------------------------------------------------------------------- */
   var TR_MAPIDX = { district: 1, sub: 2, branch: 3, cluster: 4, wok: 5 };   // urutan di respons server
 
@@ -441,18 +443,18 @@
   // Kolom bersama Retail / Datin / OLO / UNTSEL (di antara kolom khusus tiap sumber)
   function trMid(statusCol) {
     return [
-      { out: 'Latitude',  src: ['Latitude'] },
-      { out: 'Longitude', src: ['Longitude'] },
+      { out: 'Latitude',  src: ['Latitude'],  coord: true },
+      { out: 'Longitude', src: ['Longitude'], coord: true },
       { out: 'Segment',   src: ['Segment'] },
       { out: 'Source App', src: ['Source App'] },
       { out: 'Status Order', pick: [[statusCol], ['Validasi Planning']] },
       { out: 'iHLD LoP ID',  src: ['iHLD LoP ID'] },
       { out: 'Nama Proyek',  src: ['Nama Proyek'] },
       { out: 'Tipe Desain',  src: ['Tipe Desain', 'Tipe Design'] },
-      { out: 'Total ODP',    src: ['ODP Total'] },
-      { out: 'Total Port',   src: ['Total Port'] },
+      { out: 'Total ODP',    src: ['ODP Total'],  emptyZero: true },      // kosong -> 0
+      { out: 'Total Port',   src: ['Total Port'], emptyZero: true },      // kosong -> 0
       { out: 'Total BOQ',    src: ['Total BOQ'] },
-      { out: 'Capex per Port', src: ['Capex per Port'] }
+      { out: 'Capex per Port', src: ['Capex per Port'], dashZero: true }  // "-" -> 0
     ];
   }
   function trTail() {
@@ -539,6 +541,27 @@
     var s = String(v == null ? '' : v).replace(/\s/g, '');
     return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : v;
   }
+  // Koordinat -> teks Decimal Degrees (DD): titik desimal, tanpa simbol derajat/huruf mata angin,
+  // mis. -7.250445 dan 112.752090. Disimpan sebagai TEKS (diawali ' agar Google Sheets tidak mengubahnya
+  // jadi angka/tanggal sesuai locale). Format lain (koma desimal, derajat-menit-detik, huruf N/S/E/W) dikonversi.
+  function trCoord(v) {
+    if (v === '' || v == null) return '';
+    var s0 = String(v).replace(/[\u00a0\u200b\ufeff]/g, ' ').replace(/[\u2212\u2013\u2014]/g, '-').trim();
+    if (s0 === '' || s0 === '-') return s0;
+    var num = function (x) { return Number(String(x).replace(',', '.')); };
+    var out = null, neg, m;
+    m = s0.match(/^([NSEWnsew])?\s*([+-]?)\s*(\d+(?:[.,]\d+)?)\s*[°º]?\s*([NSEWnsew])?$/);   // sudah desimal (huruf arah di depan/belakang boleh)
+    if (m) { neg = m[2] === '-' || /[SsWw]/.test((m[1] || '') + (m[4] || '')); out = (neg ? '-' : '') + m[3].replace(',', '.'); }
+    else {
+      m = s0.match(/^([+-]?)\s*(\d+(?:[.,]\d+)?)\s*[°º]\s*(\d+(?:[.,]\d+)?)\s*['′’]\s*(?:(\d+(?:[.,]\d+)?)\s*(?:["″”]|''|′′)?)?\s*([NSEWnsew])?$/);   // derajat-menit-detik
+      if (m) {
+        neg = m[1] === '-' || /[SsWw]/.test(m[5] || '');
+        var dd = num(m[2]) + num(m[3]) / 60 + (m[4] ? num(m[4]) : 0) / 3600;
+        out = (neg ? '-' : '') + dd.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+      }
+    }
+    return "'" + (out !== null ? out : s0);                      // tak dikenali: tetap teks apa adanya
+  }
   function trMissing(v) { var t = String(v == null ? '' : v).trim(); return t === '' || t === '-'; }
   function trStamp() {
     var d = new Date();
@@ -571,7 +594,7 @@
       }
       var i2 = check(c.src, find(c.src));
       if (c.isSto) sto = i2;
-      cols.push({ t: 'src', i: i2, dashZero: !!c.dashZero });
+      cols.push({ t: 'src', i: i2, dashZero: !!c.dashZero, emptyZero: !!c.emptyZero, coord: !!c.coord });
     });
     return { cols: cols, missing: missing, total: total, found: found, sto: sto, stampCol: stampCol };
   }
@@ -600,9 +623,11 @@
         if (p.blank && trMissing(v)) v = '';
         out[c] = v; if (v !== '') nonEmpty = true; continue;
       }
-      if (p.i < 0) v = '-';                                               // data langsung: kolom tidak ada di file -> "-"
+      if (p.i < 0) v = p.emptyZero ? 0 : '-';                             // data langsung: kolom tidak ada di file -> "-" (kolom angka: 0)
       else { v = dtCell(row[p.i]); if (v !== '') nonEmpty = true; }
-      if (p.dashZero && typeof v === 'string' && v.trim() === '-') v = 0;
+      if (p.emptyZero && typeof v === 'string' && v.trim() === '') v = 0;   // kosong -> 0
+      if (p.dashZero && typeof v === 'string' && v.trim() === '-') v = 0;   // "-" -> 0
+      if (p.coord) v = trCoord(v);
       out[c] = v;
     }
     if (!nonEmpty) return null;                                           // baris kosong
@@ -689,10 +714,11 @@
     if (s.spec === 'LOP') {
       return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet yang sama) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan, kosong = 0); Capex per Port “-” = 0. Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
     }
+    var rules = 'Latitude/Longitude = teks format Decimal Degrees (DD). Total ODP & Total Port kosong = 0. Capex per Port “-” = 0. ';
     if (s.spec === 'RETAIL') t = 'Order ID = Star Click ID, bila “-” pakai Track ID, bila “-” pakai Ticket ID. Status Order, bila “-” pakai Validasi Planning. Tanggal Go Live = Real Go Live, bila kosong pakai Tanggal Go Live Nimon. ';
     else if (s.spec === 'DATIN') t = 'Order ID = Service Account ID. Status Order = Status, bila “-” pakai Validasi Planning. ';
     else t = 'Order ID = Nomor Order. Status Order = Status, bila “-” pakai Validasi Planning. Jenis Program = “OLO”. ';
-    return '<p class="mg-note">' + pre + map + t + 'Export Pada = waktu import.' +
+    return '<p class="mg-note">' + pre + map + t + rules + 'Export Pada = waktu import.' +
       (s.tabYear ? ' Satu file berisi data tahun ' + esc(s.sheet) + '; seluruh isi sheet ' + esc(s.sheet) + ' diganti.' : '') + ' ' + big + '</p>';
   }
 
@@ -768,7 +794,7 @@
       $('dtPrev_' + s.key).innerHTML =
         '<div class="mg-wrap dt-prev"><table class="mg-table"><thead><tr>' +
           head.slice(0, showCols).map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
-          body.map(function (row) { return '<tr>' + row.slice(0, showCols).map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+          body.map(function (row) { return '<tr>' + row.slice(0, showCols).map(function (c) { return '<td>' + esc(String(c).replace(/^'/, '')) + '</td>'; }).join('') + '</tr>'; }).join('') +
         '</tbody></table></div>';
       $('dtMsg_' + s.key).innerHTML = '<b>' + fmtN(r.rows - 1) + '</b> baris data · <b>' + fmtN(r.cols) + '</b> kolom' +
         ' (pratinjau 5 baris pertama)' +

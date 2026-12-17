@@ -314,6 +314,18 @@
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
     { key: 'LOPIHLD', sheet: 'LOP IHLD',        label: 'LOP IHLD', group: 'LOP', lop: true, maxCells: 4500000 }
   ];
+  // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
+  var D_DOWNLOAD = {
+    RETAIL:  'https://ihld.telkom.co.id/d/planning-ebis-retail',
+    DATIN:   'https://ihld.telkom.co.id/d/planning-ebis',
+    OLO:     'https://ihld.telkom.co.id/d/planning-olo',
+    UNTSEL_2023: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222023%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    UNTSEL_2024: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222024%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    UNTSEL_2025: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222025%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    UNTSEL_2026: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222026%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    UNTSEL_2027: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222027%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    LOPIHLD: 'https://ihld.telkom.co.id/d/history/archive/lop'
+  };
   // Tiga fitur import terpisah, masing-masing satu tab dengan area & tombolnya sendiri.
   var D_GROUPS = [
     { id: 'EBIS',   label: 'Import EBIS',     desc: 'Retail, Datin, dan OLO — tiap sumber punya file & sheet sendiri.' },
@@ -589,7 +601,9 @@
       '<div id="dtPrev_' + s.key + '"></div>' +
       '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
       '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
-      '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
+      '<div class="mg-toolbar" style="margin:0"><button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button>' +
+      (D_DOWNLOAD[s.key] ? '<a class="mg-btn" id="dtDl_' + s.key + '" href="' + esc(D_DOWNLOAD[s.key]) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none" title="Buka halaman unduh data di portal IHLD (tab baru)">Download data</a>' : '') +
+      '</div></div>';
   }
 
   function dtGroupSources(id) { return D_SOURCES.filter(function (s) { return s.group === id; }); }

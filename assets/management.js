@@ -313,8 +313,8 @@
     { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
-    // ALL UNTSEL (Master): gabungan semua tahun, spreadsheet Master sheet MASTER. Spesifikasi kolom & aturan sama dengan UNTSEL per tahun.
-    { key: 'UNTSEL_MASTER', sheet: 'MASTER', label: 'ALL UNTSEL (Master)', group: 'UNTSEL', master: true, spec: 'RETAIL', maxCells: 9000000 },
+    // ALL UNTSEL: gabungan semua tahun, spreadsheet Master sheet MASTER. Spesifikasi kolom & aturan sama dengan UNTSEL per tahun.
+    { key: 'UNTSEL_MASTER', sheet: 'MASTER', label: 'ALL UNTSEL', group: 'UNTSEL', master: true, spec: 'RETAIL', maxCells: 9000000 },
     { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, spec: 'LOP' }
   ];
   // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
@@ -333,7 +333,7 @@
   // Tiga fitur import terpisah, masing-masing satu tab dengan area & tombolnya sendiri.
   var D_GROUPS = [
     { id: 'EBIS',   label: 'Import EBIS',     desc: 'Retail, Datin, dan OLO — tiap sumber punya file & sheet sendiri.' },
-    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri; ALL UNTSEL (Master) untuk gabungan semua tahun.' },
+    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri; ALL UNTSEL untuk gabungan semua tahun.' },
     { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
   ];
   var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }

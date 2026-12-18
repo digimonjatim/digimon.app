@@ -313,8 +313,8 @@
     { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
-    // ALL UNTSEL: gabungan semua tahun, spreadsheet Master sheet MASTER. Spesifikasi kolom & aturan sama dengan UNTSEL per tahun.
-    { key: 'UNTSEL_MASTER', sheet: 'MASTER', label: 'ALL UNTSEL', group: 'UNTSEL', master: true, spec: 'RETAIL', maxCells: 9000000 },
+    // ALL UNTSEL (Master): gabungan semua tahun, spreadsheet Master sheet MASTER. Spesifikasi kolom & aturan sama dengan UNTSEL per tahun.
+    { key: 'UNTSEL_MASTER', sheet: 'MASTER', label: 'ALL UNTSEL (Master)', group: 'UNTSEL', master: true, spec: 'RETAIL', maxCells: 9000000 },
     { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, spec: 'LOP' }
   ];
   // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
@@ -333,7 +333,7 @@
   // Tiga fitur import terpisah, masing-masing satu tab dengan area & tombolnya sendiri.
   var D_GROUPS = [
     { id: 'EBIS',   label: 'Import EBIS',     desc: 'Retail, Datin, dan OLO — tiap sumber punya file & sheet sendiri.' },
-    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri; ALL UNTSEL untuk gabungan semua tahun.' },
+    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri; ALL UNTSEL (Master) untuk gabungan semua tahun.' },
     { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
   ];
   var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
@@ -402,6 +402,7 @@
     else if (fn === 'dataImportChunk')  r = await callData('chunk',  { key: a[0], importId: a[1], startRow: a[2], rows: a[3] });
     else if (fn === 'dataImportFinish') r = await callData('finish', { key: a[0], importId: a[1], fileName: a[2], rows: a[3], cols: a[4] });
     else if (fn === 'dataImportAbort')  r = await callData('abort',  { key: a[0], importId: a[1] });
+    else if (fn === 'dataSyncStep')     r = await callData('syncStep', { year: a[0], startRow: a[1], commit: a[2], seen: a[3] });
     else throw new Error('Aksi tidak dikenal: ' + fn);
     if (!r || r.success === false) throw new Error((r && r.message) || 'Permintaan gagal.');
     return r;
@@ -729,7 +730,7 @@
     else t = 'Order ID = Nomor Order. Status Order = Status, bila “-” pakai Validasi Planning. Jenis Program = “OLO”. ';
     return '<p class="mg-note">' + pre + map + t + rules + 'Export Pada = waktu import.' +
       (s.tabYear ? ' Satu file berisi data tahun ' + esc(s.sheet) + '; seluruh isi sheet ' + esc(s.sheet) + ' diganti.' : '') +
-      (s.master ? ' Satu file berisi gabungan semua tahun; seluruh isi sheet MASTER (spreadsheet Master) diganti. Selalu <b>ditulis langsung</b> tanpa staging: bila koneksi putus di tengah jalan, ulangi import.' : ' ' + big) + '</p>';
+      (s.master ? ' Satu file berisi gabungan semua tahun; seluruh isi sheet MASTER (spreadsheet Master) diganti. Selalu <b>ditulis langsung</b> tanpa staging: bila koneksi putus di tengah jalan, ulangi import. Tombol <b>Sinkron</b> hanya <b>menambahkan</b> Order ID yang belum ada di Master dari sheet UNTSEL 2023–2027 (baris yang sudah ada tidak diubah).' : ' ' + big) + '</p>';
   }
 
   function dtCard(s) {
@@ -742,7 +743,10 @@
       '<div id="dtPrev_' + s.key + '"></div>' +
       '<div class="dt-bar" id="dtBarWrap_' + s.key + '" hidden><i id="dtBar_' + s.key + '"></i></div>' +
       '<p class="mg-note" id="dtMsg_' + s.key + '"></p>' +
-      '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button></div>';
+      (s.master
+        ? '<div class="mg-toolbar" style="margin:0"><button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(targetName(s)) + '</button>' +
+          '<button class="mg-btn" id="dtSync_' + s.key + '" title="Tambahkan Order ID baru dari sheet UNTSEL 2023–2027 ke Master (yang sudah ada tidak diubah)">Sinkron dari UNTSEL 2023–2027</button></div>'
+        : '<button class="mg-btn pri" id="dtGo_' + s.key + '" disabled>Import ke ' + esc(s.sheet) + '</button>') + '</div>';
   }
 
   function dtGroupSources(id) { return D_SOURCES.filter(function (s) { return s.group === id; }); }
@@ -783,6 +787,7 @@
     D_SOURCES.forEach(function (s) {
       $('dtFile_' + s.key).onchange = function () { pickFile(s, this); };
       $('dtGo_' + s.key).onclick = function () { runSingle(s); };
+      if (s.master) $('dtSync_' + s.key).onclick = function () { syncMaster(s); };
       updateLabels(s);
     });
     D_GROUPS.forEach(function (g) { var b = $('dtAll_' + g.id); if (b) b.onclick = function () { runAll(g.id); }; });
@@ -825,6 +830,7 @@
       var has = !!D.files[s.key]; if (has) anyBy[s.group] = true;
       $('dtGo_' + s.key).disabled = lock || !has;
       $('dtFile_' + s.key).disabled = lock;
+      var sy = $('dtSync_' + s.key); if (sy) sy.disabled = lock;
     });
     D_GROUPS.forEach(function (g) { var b = $('dtAll_' + g.id); if (b) b.disabled = lock || !anyBy[g.id]; });
     $('dtReload').disabled = lock;
@@ -964,6 +970,79 @@
       await dtAlert('ok', 'Import selesai', dtList(done));
     }
   }
+  // ---- Sinkron Master: tambahkan Order ID baru dari sheet UNTSEL 2027..2023 ke ALL UNTSEL (Master) ----
+  // Diproses per potongan baris di server (dipanggil berulang). Tahun terbaru lebih dulu: bila satu Order ID
+  // ada di beberapa tahun dan belum ada di Master, baris dari tahun terbaru yang dipakai. Hanya menambah;
+  // baris Master yang sudah ada tidak diubah. Aman diulang (langkah yang sudah ditulis dilewati).
+  var SYNC_YEARS = ['2027', '2026', '2025', '2024', '2023'];
+  var SYNC_SEEN_CAP = 150000;          // batas daftar Order ID baru yang dibawa bolak-balik pada pratinjau
+
+  async function syncRun(s, commit) {
+    var seen = [], approx = false, perYear = {}, tot = { scanned: 0, blank: 0, skipped: 0, existing: 0, added: 0 };
+    for (var yi = 0; yi < SYNC_YEARS.length; yi++) {
+      var y = SYNC_YEARS[yi], next = 1, t = perYear[y] = { scanned: 0, blank: 0, skipped: 0, existing: 0, added: 0 };
+      while (next) {
+        var cy = y, cn = next, cs = commit || approx ? [] : seen;
+        var r = await withRetry(function () { return gas('dataSyncStep', [cy, cn, commit, cs]); }, 2);
+        ['scanned', 'blank', 'skipped', 'existing', 'added'].forEach(function (k) { t[k] += r[k] || 0; tot[k] += r[k] || 0; });
+        if (!commit && r.newIds && r.newIds.length) {
+          if (!approx) { seen = seen.concat(r.newIds); if (seen.length > SYNC_SEEN_CAP) { approx = true; seen = []; } }
+        }
+        next = r.nextRow;
+        var frac = next ? Math.min(1, (next - 1) / Math.max(1, r.sheetRows || 1)) : 1;
+        setBar(s.key, 3 + 94 * (yi + frac) / SYNC_YEARS.length,
+          (commit ? 'Menambahkan' : 'Memeriksa') + ' UNTSEL ' + y + '… ' + fmtN(next ? next - 1 : (r.sheetRows || 0)) + ' / ' + fmtN(r.sheetRows || 0) + ' baris');
+      }
+    }
+    return { perYear: perYear, tot: tot, approx: approx };
+  }
+
+  function syncTable(res, addedLabel) {
+    var head = '<th>Tahun</th><th class="num">Dibaca</th><th class="num">Sudah ada</th><th class="num">Dilewati*</th><th class="num">' + addedLabel + '</th>';
+    var rows = SYNC_YEARS.map(function (y) {
+      var t = res.perYear[y];
+      return '<tr><td>' + y + '</td><td class="num">' + fmtN(t.scanned) + '</td><td class="num">' + fmtN(t.existing) + '</td><td class="num">' + fmtN(t.skipped) + '</td><td class="num"><b>' + fmtN(t.added) + '</b></td></tr>';
+    }).join('');
+    var T = res.tot;
+    rows += '<tr><td><b>Total</b></td><td class="num"><b>' + fmtN(T.scanned) + '</b></td><td class="num"><b>' + fmtN(T.existing) + '</b></td><td class="num"><b>' + fmtN(T.skipped) + '</b></td><td class="num"><b>' + fmtN(T.added) + '</b></td></tr>';
+    return '<div class="mg-wrap" style="margin-top:10px"><table class="mg-table"><thead><tr>' + head + '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<p style="margin:8px 0 0;font-size:12.5px;color:var(--mg-mut)">* Dilewati = Order ID kosong atau “-”.</p>';
+  }
+
+  async function syncMaster(s) {
+    if (D.busy || D.parsing) return;
+    D.busy = true; refreshButtons();
+    var phase = 'pratinjau';
+    try {
+      setBar(s.key, 2, 'Memeriksa UNTSEL 2023–2027 terhadap Master…');
+      var pre = await syncRun(s, false);
+      $('dtBarWrap_' + s.key).hidden = true; $('dtMsg_' + s.key).textContent = '';
+      var approxNote = pre.approx ? '<p style="margin:8px 0 0;font-size:12.5px;color:var(--mg-mut)">Angka “Akan ditambah” bisa sedikit lebih tinggi dari hasil akhir bila Order ID yang sama ada di beberapa tahun.</p>' : '';
+      if (!pre.tot.added) {
+        await dtAlert('info', 'Master sudah lengkap', '<p style="margin:0">Semua Order ID di sheet UNTSEL 2023–2027 sudah ada di Master. Tidak ada yang perlu ditambahkan.</p>' + syncTable(pre, 'Akan ditambah'));
+        return;
+      }
+      var go = await dtDialog({
+        tone: 'warn', title: 'Tambahkan data baru ke Master?', ok: 'Ya, tambahkan ' + fmtN(pre.tot.added) + ' order', cancel: 'Batal',
+        html: '<p style="margin:0"><b>' + fmtN(pre.tot.added) + '</b> Order ID belum ada di Master dan akan <b>ditambahkan</b> di baris paling bawah. Baris Master yang sudah ada tidak diubah.</p>' + syncTable(pre, 'Akan ditambah') + approxNote
+      });
+      if (!go) return;
+      phase = 'penambahan';
+      setBar(s.key, 2, 'Menambahkan ke Master…');
+      var res = await syncRun(s, true);
+      setBar(s.key, 100, '✓ ' + fmtN(res.tot.added) + ' order ditambahkan ke Master.');
+      await dtAlert('ok', 'Sinkronisasi selesai', '<p style="margin:0"><b>' + fmtN(res.tot.added) + '</b> order baru ditambahkan ke sheet MASTER.</p>' + syncTable(res, 'Ditambah'));
+      loadDataStatus();
+    } catch (e) {
+      $('dtBarWrap_' + s.key).hidden = true; $('dtMsg_' + s.key).textContent = '';
+      await dtAlert('err', 'Sinkronisasi gagal', '<p style="margin:0">' + esc(e.message || 'Terjadi kesalahan.') + '</p>' +
+        (phase === 'penambahan' ? '<p style="margin:10px 0 0;color:var(--mg-mut)">Sebagian order mungkin sudah ditambahkan. Aman mengulang: Order ID yang sudah masuk tidak akan ditambahkan lagi.</p>' : ''));
+      if (phase === 'penambahan') loadDataStatus();
+    } finally {
+      D.busy = false; refreshButtons();
+    }
+  }
+
   function runSingle(s) { if (D.files[s.key]) runList([s]); }
   function runAll(group) { runList(D_SOURCES.filter(function (s) { return s.group === group && D.files[s.key]; })); }
 

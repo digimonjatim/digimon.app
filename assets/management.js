@@ -313,6 +313,8 @@
     { key: 'UNTSEL_2026', sheet: '2026', label: 'UNTSEL 2026', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     { key: 'UNTSEL_2027', sheet: '2027', label: 'UNTSEL 2027', group: 'UNTSEL', tabYear: true, spec: 'RETAIL' },
     // LOP IHLD: spreadsheet terpisah, 23 kolom terpilih dari file asli, ditulis langsung ke sheet tujuan
+    // ALL UNTSEL (Master): gabungan semua tahun, spreadsheet Master sheet MASTER. Spesifikasi kolom & aturan sama dengan UNTSEL per tahun.
+    { key: 'UNTSEL_MASTER', sheet: 'MASTER', label: 'ALL UNTSEL (Master)', group: 'UNTSEL', master: true, spec: 'RETAIL', maxCells: 9000000 },
     { key: 'LOPIHLD', sheet: 'DATA | IHLD',      label: 'LOP IHLD', group: 'LOP', lop: true, spec: 'LOP' }
   ];
   // Tautan sumber data (portal IHLD) untuk tombol "Download data" di tiap kartu; dibuka di tab baru.
@@ -325,12 +327,13 @@
     UNTSEL_2025: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222025%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
     UNTSEL_2026: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222026%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
     UNTSEL_2027: 'https://ihld.telkom.co.id/d/unsc/list?id=7&type=telkomsel_regional&dashboard=planning&cell=unsc_order&area=telkomsel&tahun=%5B%222027%22%5D&cfu=%5B%221%22%2C%225%22%2C%223%22%5D&telkomsel_area_id=3&telkomsel_regional_id=7',
+    UNTSEL_MASTER: 'https://ihld.telkom.co.id/d/history/archive/planning-unsc',
     LOPIHLD: 'https://ihld.telkom.co.id/d/history/archive/lop'
   };
   // Tiga fitur import terpisah, masing-masing satu tab dengan area & tombolnya sendiri.
   var D_GROUPS = [
     { id: 'EBIS',   label: 'Import EBIS',     desc: 'Retail, Datin, dan OLO — tiap sumber punya file & sheet sendiri.' },
-    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri.' },
+    { id: 'UNTSEL', label: 'Import UNTSEL',   desc: 'Satu file = satu tahun. Tiap tahun (2023–2027) punya card dan sheet sendiri; ALL UNTSEL (Master) untuk gabungan semua tahun.' },
     { id: 'LOP',    label: 'Import LOP IHLD', desc: 'Dari file asli diambil 23 kolom, ke spreadsheet LOP IHLD.' }
   ];
   var D = { tab: 'EBIS', built: false, busy: false, parsing: false, files: {}, status: null };      // files[key] = { name, matrix, rows, cols }
@@ -453,7 +456,7 @@
       { out: 'Tipe Desain',  src: ['Tipe Desain', 'Tipe Design'] },
       { out: 'Total ODP',    src: ['ODP Total'],  emptyZero: true },      // kosong -> 0
       { out: 'Total Port',   src: ['Total Port'], emptyZero: true },      // kosong -> 0
-      { out: 'Total BOQ',    src: ['Total BOQ'] },
+      { out: 'Total BOQ',    src: ['Total BOQ'],   emptyZero: true },      // kosong / 0 -> 0
       { out: 'Capex per Port', src: ['Capex per Port'], dashZero: true }  // "-" -> 0
     ];
   }
@@ -562,6 +565,11 @@
     }
     return "'" + (out !== null ? out : s0);                      // tak dikenali: tetap teks apa adanya
   }
+  // Nilai "tanda strip" untuk kolom dashZero: "-", "--", strip bentuk lain (– — − ‐), atau format
+  // akuntansi Rupiah seperti "Rp -" / "Rp. -", dengan spasi di sekitarnya.
+  function trDash(v) {
+    return typeof v === 'string' && /^(?:rp\.?)?\s*[-\u2010-\u2015\u2212]+\s*$/i.test(v.replace(/[\u00a0\u200b\ufeff]/g, ' ').trim());
+  }
   function trMissing(v) { var t = String(v == null ? '' : v).trim(); return t === '' || t === '-'; }
   function trStamp() {
     var d = new Date();
@@ -625,8 +633,8 @@
       }
       if (p.i < 0) v = p.emptyZero ? 0 : '-';                             // data langsung: kolom tidak ada di file -> "-" (kolom angka: 0)
       else { v = dtCell(row[p.i]); if (v !== '') nonEmpty = true; }
-      if (p.emptyZero && typeof v === 'string' && v.trim() === '') v = 0;   // kosong -> 0
-      if (p.dashZero && typeof v === 'string' && v.trim() === '-') v = 0;   // "-" -> 0
+      if (p.emptyZero && typeof v === 'string' && /^(?:0+(?:[.,]0+)?)?$/.test(v.trim())) v = 0;   // kosong / 0 / 0,00 -> 0 (angka)
+      if (p.dashZero && trDash(v)) v = 0;                                   // "-" (dan variasinya) -> 0
       if (p.coord) v = trCoord(v);
       out[c] = v;
     }
@@ -686,7 +694,8 @@
     wb = null; ws = null;                              // lepaskan memori file asli
 
     if (matrix.length < 2) throw new Error('File kosong atau hanya berisi header. Minimal 1 baris data.');
-    if (matrix.length * spec.length > D_MAX_CELLS) throw new Error('File terlalu besar (' + fmtN(matrix.length * spec.length) + ' sel; batas ' + fmtN(D_MAX_CELLS) + ').');
+    var maxC = s.maxCells || D_MAX_CELLS;
+    if (matrix.length * spec.length > maxC) throw new Error('File terlalu besar (' + fmtN(matrix.length * spec.length) + ' sel; batas ' + fmtN(maxC) + ').');
 
     var note = '';
     if (res.missing.length) note += '<br>⚠ Kolom tidak ada di file, diisi “-”: <b>' + esc(res.missing.join(', ')) + '</b>.';
@@ -698,14 +707,14 @@
 
   // Kunci di server = key kartu (UNTSEL punya kartu per tahun: UNTSEL_2023 .. UNTSEL_2027).
   function srvKey(s) { return s.key; }
-  function targetName(s) { return s.tabYear ? 'sheet ' + s.sheet : s.sheet; }
+  function targetName(s) { return (s.tabYear || s.master) ? 'sheet ' + s.sheet : s.sheet; }
   function updateLabels(s) {
     var badge = $('dtSheet_' + s.key), go = $('dtGo_' + s.key);
     if (badge) badge.textContent = s.sheet;
     if (go) go.textContent = 'Import ke ' + targetName(s);
   }
   // Apakah import sumber ini ditulis langsung ke sheet tujuan (tanpa staging)?
-  function dtDirect(s, f) { return !!s.lop || (!!f && f.rows * f.cols > D_DIRECT_ABOVE); }
+  function dtDirect(s, f) { return !!s.lop || !!s.master || (!!f && f.rows * f.cols > D_DIRECT_ABOVE); }
   function srcNote(s) {
     var pre = 'Kolom diolah sebelum dikirim. ';
     var map = 'District, Sub District, Branch, Cluster, dan WOK diisi dari sheet MAPPING (di spreadsheet yang sama) berdasarkan STO. ';
@@ -714,12 +723,13 @@
     if (s.spec === 'LOP') {
       return '<p class="mg-note">Dari file asli hanya <b>23 kolom</b> yang diambil. District &amp; Sub District diisi dari sheet MAPPING (di spreadsheet yang sama) berdasarkan STO; Total ODP = ODP Real (bila “-” maka ODP Plan, kosong = 0); Capex per Port “-” = 0. Karena datanya besar, hasil <b>ditulis langsung</b> ke sheet tujuan (tanpa staging): bila koneksi putus di tengah jalan, ulangi import.</p>';
     }
-    var rules = 'Latitude/Longitude = teks format Decimal Degrees (DD). Total ODP & Total Port kosong = 0. Capex per Port “-” = 0. ';
+    var rules = 'Latitude/Longitude = teks format Decimal Degrees (DD). Total ODP, Total Port & Total BOQ kosong atau 0 = 0. Capex per Port “-” = 0. ';
     if (s.spec === 'RETAIL') t = 'Order ID = Star Click ID, bila “-” pakai Track ID, bila “-” pakai Ticket ID. Status Order, bila “-” pakai Validasi Planning. Tanggal Go Live = Real Go Live, bila kosong pakai Tanggal Go Live Nimon. ';
     else if (s.spec === 'DATIN') t = 'Order ID = Service Account ID. Status Order = Status, bila “-” pakai Validasi Planning. ';
     else t = 'Order ID = Nomor Order. Status Order = Status, bila “-” pakai Validasi Planning. Jenis Program = “OLO”. ';
     return '<p class="mg-note">' + pre + map + t + rules + 'Export Pada = waktu import.' +
-      (s.tabYear ? ' Satu file berisi data tahun ' + esc(s.sheet) + '; seluruh isi sheet ' + esc(s.sheet) + ' diganti.' : '') + ' ' + big + '</p>';
+      (s.tabYear ? ' Satu file berisi data tahun ' + esc(s.sheet) + '; seluruh isi sheet ' + esc(s.sheet) + ' diganti.' : '') +
+      (s.master ? ' Satu file berisi gabungan semua tahun; seluruh isi sheet MASTER (spreadsheet Master) diganti. Selalu <b>ditulis langsung</b> tanpa staging: bila koneksi putus di tengah jalan, ulangi import.' : ' ' + big) + '</p>';
   }
 
   function dtCard(s) {
@@ -919,7 +929,7 @@
       html: '<p style="margin:0">Seluruh isi sheet berikut akan <b>dihapus dan diganti</b> data baru:</p>' +
         dtList(list.map(function (s) {
           var f = D.files[s.key];
-          return '<b>' + esc((s.tabYear ? s.label + ', ' : '') + targetName(s)) + '</b> ← ' + esc(f.name) + ' (' + fmtN(f.rows - 1) + ' baris)';
+          return '<b>' + esc(((s.tabYear || s.master) ? s.label + ', ' : '') + targetName(s)) + '</b> ← ' + esc(f.name) + ' (' + fmtN(f.rows - 1) + ' baris)';
         })) +
         (direct.length ? '<p style="margin:12px 0 0;color:var(--mg-mut)">Catatan: ' + esc(direct.map(function (s) { return s.label; }).join(', ')) + ' ditulis langsung ke sheet tujuan (data besar, tanpa staging). Bila gagal di tengah jalan, sheet bisa terisi sebagian dan import perlu diulang.</p>' : '')
     };
